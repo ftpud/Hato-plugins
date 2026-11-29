@@ -76,7 +76,9 @@ function enforcedSection(): UiNode[] {
     ...(e.memoryLimitSupported === false
       ? [{ type: "select", key: "memory", label: "Memory per program", value: "0", action: "enforced:processMemoryMb", options: [{ value: "0", label: "Not available on macOS" }], disabled: true,
           tooltip: "macOS cannot limit how much memory a program uses, so this machine applies the other limits only." } as UiNode]
-      : [select("memory", "Memory per program (with everything it starts on Windows)", p.processMemoryMb, "processMemoryMb", MEMORY_OPTIONS)]),
+      : [select("memory", e.memoryLimitScope === "process" ? "Memory per program (each process on its own)"
+          : e.memoryLimitScope === "tree" ? "Memory per program (with everything it starts)"
+          : "Memory per program (with everything it starts on Windows)", p.processMemoryMb, "processMemoryMb", MEMORY_OPTIONS)]),
     { type: "column", key: "roots", gap: 3, children: [
       { type: "label", key: "l", text: "Folders plugins may use (absolute paths, comma-separated, empty = any)", size: "xs", color: "muted", wrap: true },
       { type: "textInput", key: "roots-input", value: (p.fsRoots || []).join(", "), placeholder: "any folder", submitAction: "enforcedRoots", disabled: !!busy },

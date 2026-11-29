@@ -367,7 +367,20 @@ function flattenOptions(o: any): { value: string; label: string }[] {
     if (Array.isArray(x.options)) for (const y of x.options) out.push({ value: String(y.value), label: `${x.name || x.group}: ${y.name}` });
     else out.push({ value: String(x.value), label: x.name || String(x.value) });
   }
-  return out;
+  return uniqueOptions(out);
+}
+
+/** Option values become node keys (the model picker's choices): an agent, or an older daemon
+ *  relaying it, may repeat or omit them, and native element ids must stay unique and defined. */
+function uniqueOptions(options: { value: unknown; label: string }[]): { value: string; label: string }[] {
+  const seen = new Set<string>();
+  return options.flatMap((o) => {
+    if (o.value === undefined || o.value === null || o.value === "" || o.value === "undefined") return [];
+    const value = String(o.value);
+    if (seen.has(value)) return [];
+    seen.add(value);
+    return [{ value, label: o.label || value }];
+  });
 }
 
 function selectors(live: any, connected: boolean): UiNode[] {
@@ -379,7 +392,7 @@ function selectors(live: any, connected: boolean): UiNode[] {
   const disabled = (key: string, label: string, why = reason): UiNode => ({ type: "select", key, label, options: [], value: null, action: "noop", disabled: true, placeholder: "n/a", disabledReason: why, tooltip: why });
   const model = byCat("model")[0];
   if (model) out.push(sel("cfg-model", "Model", model));
-  else if (live && live.models && live.models.availableModels) out.push({ type: "select", key: "cfg-model", label: "Model", options: live.models.availableModels.map((m: any) => ({ value: m.modelId, label: m.name || m.modelId })), value: live.models.currentModelId, action: "setConfig:__model" });
+  else if (live && live.models && live.models.availableModels) out.push({ type: "select", key: "cfg-model", label: "Model", options: uniqueOptions((Array.isArray(live.models.availableModels) ? live.models.availableModels : []).map((m: any) => ({ value: m?.modelId, label: m?.name || m?.modelId }))), value: live.models.currentModelId, action: "setConfig:__model" });
   else out.push(disabled("cfg-model", "Model"));
   const thought = byCat("thought_level")[0];
   out.push(thought ? sel("cfg-reasoning", "Reasoning effort", thought) : disabled("cfg-reasoning", "Reasoning effort"));
