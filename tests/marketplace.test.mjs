@@ -56,10 +56,21 @@ test('native tabs receive a single active page containing both toolbar and brows
 
 test('actual installed metadata overrides stale package receipts', () => {
  const pkg = {id:'demo',modules:['one','two']};
- const plugins = [{id:'one',source:'user',metadata:{version:'1.2.0'}},{id:'two',source:'user',metadata:{version:'1.2.0'}}];
+ const plugins = [{id:'one',source:'user',dir:'/data/plugins/one',metadata:{version:'1.2.0'}},{id:'two',source:'user',dir:'/data/plugins/two',metadata:{version:'1.2.0'}}];
  assert.equal(packageVersion(pkg,plugins),'1.2.0');
  plugins[1].metadata.version = '1.1.0';
  assert.equal(packageVersion(pkg,plugins),undefined);
+});
+
+test('dev-watch source manifests use installed receipts, not stale source versions', async () => {
+ const fresh=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64')+'#devwatch');
+ await fresh.loadReceipts({modules:{call:async()=>({demo:'0.1.2'})}});
+ const pkg={id:'demo',modules:['one']};
+ // --dev-watch keeps the checkout manifest: source "builtin", no resolved directory.
+ assert.equal(fresh.packageVersion(pkg,[{id:'one',source:'builtin',dir:null,metadata:{version:'0.1.1'}}]),'0.1.2');
+ assert.equal(fresh.isNewer('0.1.2','0.1.2'),false);
+ // A normal installed marketplace copy still reports its own metadata.
+ assert.equal(fresh.packageVersion(pkg,[{id:'one',source:'user',dir:'/data/plugins/one',metadata:{version:'0.1.1'}}]),'0.1.1');
 });
 
 test('downloads are pinned and fully validated before one native install request', async () => {
@@ -100,7 +111,15 @@ test('update discovery never treats a newer development build as an available do
  assert.equal(isNewer('0.1.1','0.1.1'),false);
  assert.equal(isNewer('0.1.2','0.1.1'),true);
  assert.equal(isNewer('1.0.0','0.9.9'),true);
- assert.equal(isNewer('0.1.1',undefined),true);
+ // Unknown version is not evidence of an update; it must be resolved by a refresh/activation.
+ assert.equal(isNewer('0.1.1',undefined),false);
+});
+
+test('activation restores persisted package receipts before versions are compared', async () => {
+ const fresh=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64')+'#receipts');
+ await fresh.loadReceipts({modules:{call:async()=>({demo:'0.1.1'})}});
+ assert.equal(fresh.packageVersion({id:'demo',modules:['one']},[{id:'one',source:'user'}]),'0.1.1');
+ assert.equal(fresh.isNewer('0.1.2','0.1.1'),true);
 });
 
 test('provider plugins contain provider and usage modules, with advanced module children', async () => {

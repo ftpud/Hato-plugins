@@ -38,11 +38,17 @@ export function mergeCatalogues(local: Package[], remote: Package[]): Package[] 
   const merged = new Map(remote.map(p => [p.id, p]));
   for (const p of local) {
     const existing = merged.get(p.id);
-    if (!existing || isNewer(p.version, existing.version)) merged.set(p.id, p);
+    // A published offer without a version is unusable; keep the known local version instead.
+    if (!existing || (!existing.version && !!p.version) || isNewer(p.version, existing.version)) merged.set(p.id, p);
   }
   return [...merged.values()];
 }
 let receipts:Record<string,string>={};
+/** Read persisted package versions. Called on activation too: a settings self-update swaps this
+ * module's globals, so receipts must be restored before any version is compared. */
+export async function loadReceipts(ctx: ModuleContext) {
+  receipts = (await ctx.modules.call('persistence','settings.get',{key:'plugins.receipts.v1'}))||{};
+}
 let tab = 'marketplace';
 let search = '';
 let selection = '';
@@ -69,7 +75,7 @@ export function pluginBrowserAction(action: string, value: string) {
 }
 
 export async function refreshMarket(ctx:ModuleContext){
-  receipts=(await ctx.modules.call('persistence','settings.get',{key:'plugins.receipts.v1'}))||{};
+  await loadReceipts(ctx);
   const get=async(url:string)=>{const r=await ctx.host.net.fetch({url,maxBytes:2*1024*1024});if(r.status!==200)throw Error(`Marketplace HTTP ${r.status}`);return JSON.parse(r.body);};
   const commit=await get(`https://api.github.com/repos/${REPOSITORY}/commits/${encodeURIComponent(BRANCH)}`);
   if(!/^[a-f0-9]{40}$/.test(commit.sha))throw Error('Invalid repository revision');
@@ -99,13 +105,21 @@ export const packageInstalled = installed;
 export function packageVersion(p: Package, plugins: PluginInfo[]) {
   const members = p.modules.map(id => plugins.find(m => m.id === id));
   if (members.some(m => !m)) return undefined;
-  const versions = members.map(m => m?.metadata?.version);
-  if (versions.some(v => typeof v === 'string')) return versions.every(v => v === versions[0]) ? versions[0] as string : undefined;
+  // With --dev-watch the kernel reports the editable checkout's manifest (`source: builtin`,
+  // `dir: null`) instead of the installed marketplace copy. Its version is the *source* version,
+  // so comparing it with the catalogue keeps re-offering updates that were already installed.
+  // A real installed copy has `source: user` and a resolved directory; prefer its metadata.
+  const installedCopy = members.every(m => m?.source === 'user' && typeof m.dir === 'string');
+  if (installedCopy) {
+    const versions = members.map(m => m?.metadata?.version);
+    if (versions.some(v => typeof v === 'string')) return versions.every(v => v === versions[0]) ? versions[0] as string : undefined;
+  }
   return receipts[p.id] || (members.every(m => m?.source === 'builtin') ? bundled.packages.find(b => b.id === p.id)?.version : undefined);
 }
 export function isNewer(target: string, current?: string) {
-  if (!current) return true;
-  if (!/^\d+\.\d+\.\d+$/.test(target) || !/^\d+\.\d+\.\d+$/.test(current)) return false;
+  // Unknown installed version is not proof of an update. Callers that need that behaviour
+  // (dependency closure, initial install) check `!current` explicitly.
+  if (!current || !/^\d+\.\d+\.\d+$/.test(target) || !/^\d+\.\d+\.\d+$/.test(current)) return false;
   const a = target.split('.').map(Number), b = current.split('.').map(Number);
   return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
 }

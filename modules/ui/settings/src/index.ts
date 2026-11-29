@@ -1,5 +1,5 @@
 import { filterInput } from "@hato/sdk/filter-style";
-import { marketNodes, marketTab, refreshMarket, installPackage, updateAllPackages, managePackage, pluginBrowserAction, pluginBrowserSnapshot, restorePluginBrowser } from './marketplace';
+import { marketNodes, marketTab, refreshMarket, loadReceipts, installPackage, updateAllPackages, managePackage, pluginBrowserAction, pluginBrowserSnapshot, restorePluginBrowser } from './marketplace';
 import type { AppModule, ModuleContext, PluginInfo, SettingsExport, SettingsSection, SettingField, UiNode } from "@hato/sdk/types";
 import { parseOrder, SPACER_PREFIX } from "@hato/sdk/settings-order";
 import { uiTable, normalizeTableStyle } from "@hato/sdk/ui-table";
@@ -19,7 +19,16 @@ let plugins: PluginInfo[] = [];
 let rootPlugin: string | null = null;
 let rootOverride: string | null = null;
 let pluginBusy: string | null = null;
-let pluginStatus: { level: "info" | "error" | "success" | "warn"; text: string } | null = null;
+type PluginStatus = { level: "info" | "error" | "success" | "warn"; text: string; at: number };
+let pluginStatus: PluginStatus | null = null;
+/** Plugin actions that replace settings itself (Update all) swap this module's generation before
+ * the caller can render its result. Carry the message through snapshot/activate and expire it so a
+ * stale success is not replayed after an unrelated reload. */
+function setPluginStatus(level: PluginStatus["level"], text: string) { pluginStatus = { level, text, at: Date.now() }; }
+function restoredStatus(prev: any): PluginStatus | null {
+  const s = prev?.pluginStatus;
+  return s && typeof s.text === "string" && typeof s.at === "number" && Date.now() - s.at < 120_000 ? s : null;
+}
 /** Plugin whose disable failed because others depend on it (offer a cascade). */
 let pendingCascade: { id: string; dependents: string } | null = null;
 
@@ -86,6 +95,8 @@ const mod: AppModule = {
   id: "settings", moduleApiVersion: 1,
   async activate(ctx, prev) {
     restorePluginBrowser(prev?.pluginBrowser);
+    pluginStatus = restoredStatus(prev); pluginBusy = null;
+    try { await loadReceipts(ctx); } catch { /* persistence unavailable: refresh will retry */ }
     open = !!prev?.open; query = prev?.query || "";
     ctx.events.on("settings.open", (args: any) => {
       open = true; query = ""; selectedCategory = args?.category || "plugins";
@@ -103,7 +114,7 @@ const mod: AppModule = {
     ctx.events.on("settings.setup", () => { openSetup(); ctx.ui.invalidate(); });
   },
   deactivate() { for (const stop of subscriptions.values()) stop(); subscriptions.clear(); },
-  snapshot: () => ({ open, selectedCategory, query, pluginBrowser: pluginBrowserSnapshot(), setup: setupOpen() ? setupSnapshot() : undefined }),
+  snapshot: () => ({ open, selectedCategory, query, pluginBrowser: pluginBrowserSnapshot(), pluginStatus, setup: setupOpen() ? setupSnapshot() : undefined }),
   methods: {
   /** User syntax color schemes: `*.json` in <sharedDir>/syntax-schemes, as raw text for
    *  workspace-layout to validate (it has no file access of its own). Read-only. */
@@ -343,10 +354,10 @@ function pluginsPage(): UiNode[] {
 async function pluginAction(ctx: ModuleContext, action: string, value: any) {
   const run = async (label: string, fn: () => Promise<string | null>) => {
     pluginBusy = label; pluginStatus = null; ctx.ui.invalidate();
-    try { const text = await fn(); if (text) pluginStatus = { level: "success", text }; }
+    try { const text = await fn(); if (text) setPluginStatus("success", text); }
     catch (e: any) {
       if (e?.code === "EDEPENDENTS") pendingCascade = { id: String(value), dependents: errMsg(e).replace(/^.*?:\s*/, "") };
-      else pluginStatus = { level: "error", text: errMsg(e) };
+      else setPluginStatus("error", errMsg(e));
     } finally { pluginBusy = null; await refresh(ctx); }
   };
   switch (action) {
@@ -380,13 +391,14 @@ async function togglePlugin(ctx: ModuleContext, id: string, enabled: boolean) {
   try {
     if (enabled) {
       const r = await ctx.host.plugins.enable(id);
-      pluginStatus = r.active ? { level: "success", text: `${id} enabled` } : { level: "warn", text: `${id} enabled but not running: ${r.error || "unknown error"}` };
+      if (r.active) setPluginStatus("success", `${id} enabled`);
+      else setPluginStatus("warn", `${id} enabled but not running: ${r.error || "unknown error"}`);
     } else {
       const r = await ctx.host.plugins.disable(id);
-      pluginStatus = { level: "success", text: `Disabled ${r.disabled.join(", ")}` };
+      setPluginStatus("success", `Disabled ${r.disabled.join(", ")}`);
     }
   } catch (e: any) {
     if (e?.code === "EDEPENDENTS") pendingCascade = { id, dependents: errMsg(e).replace(/^.*?:\s*/, "") };
-    else pluginStatus = { level: "error", text: errMsg(e) };
+    else setPluginStatus("error", errMsg(e));
   } finally { pluginBusy = null; await refresh(ctx); }
 }
