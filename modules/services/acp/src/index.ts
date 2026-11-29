@@ -11,7 +11,7 @@ import { reportedUsage, type ReportedUsage } from "@hato/sdk/context-usage";
 import { type LimitProvider, type LimitsSnapshot } from "@hato/sdk/usage-limits";
 import type { AppModule, Handle, ModuleContext } from "@hato/sdk/types";
 import { errMsg, JsonRpcPeer, rpcError, targetFor, workspaceGrant, type WorkspaceDescriptor } from "@hato/sdk/runtime";
-import { firstExistingFile, pathListSeparator, resolveWindowsExecutable, workspaceOs, type MachineOs } from "@hato/sdk/platform";
+import { firstExistingFile, pathListSeparator, resolveWindowsExecutable, supportForVersion, workspaceOs, type MachineOs } from "@hato/sdk/platform";
 import { PLATFORM_LABELS, platformSupportOf, REQUIRED_TOOLS } from "@hato/sdk/agent-providers";
 
 const PROTOCOL_VERSION = 1;
@@ -1201,6 +1201,8 @@ const mod: AppModule = {
           // A per-user install (see userPrefix) takes precedence over a root-owned global copy.
           if (prefix) row.installed = installedVersion((await npm.run(["ls", "-g", "--prefix", prefix, "--depth=0", "--json", ad.pkg], 60000)).stdout, ad.pkg);
           if (!row.installed) row.installed = installedVersion((await npm.run(["ls", "-g", "--depth=0", "--json", ad.pkg], 60000)).stdout, ad.pkg);
+          // A Windows result recorded for another adapter version no longer holds (re-run the smoke test).
+          row.platform = { ...row.platform, ...supportForVersion(row.platform, row.installed) };
           const view = await npm.run(["view", ad.pkg, "version"], 60000);
           row.latest = view.code === 0 ? view.stdout.trim().split("\n").pop() || null : null;
           if (view.code !== 0) row.error = `cannot reach npm registry: ${view.stderr.trim().split("\n").pop()}`;
