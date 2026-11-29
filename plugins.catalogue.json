@@ -9,7 +9,7 @@
       "type": "System",
       "core": true,
       "author": "Hato contributors",
-      "version": "0.1.71",
+      "version": "0.1.72",
       "coreVersion": "^0.1.0",
       "description": "Hato essentials services and panels.",
       "dependencies": {},
@@ -174,7 +174,7 @@
       "type": "Automation",
       "core": false,
       "author": "Hato contributors",
-      "version": "0.1.21",
+      "version": "0.1.22",
       "coreVersion": "^0.1.0",
       "description": "Persistent agent runtime, background agent panel and workspace tools. Supports local and SSH machines.",
       "dependencies": {

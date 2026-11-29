@@ -21,7 +21,7 @@
     "internal-remote-mcp"
   ],
   "author": "Hato contributors",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "pluginPackage": "agents",
   "pluginType": "Automation"
 }
