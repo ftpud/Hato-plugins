@@ -1,0 +1,175 @@
+{
+  "schemaVersion": 2,
+  "id": "example-blocks",
+  "name": "Example workflow blocks",
+  "kind": "service",
+  "entry": "src/index.ts",
+  "moduleApiVersion": 1,
+  "dependencies": [],
+  "capabilities": [],
+  "calls": [
+    "workflow-runner"
+  ],
+  "callableBy": {
+    "workflow-runner": [
+      "workflowBlock."
+    ]
+  },
+  "runsOn": "either",
+  "distribution": "marketplace",
+  "contributes": {
+    "workflowBlocks": [
+      {
+        "type": "example-blocks.classify",
+        "label": "Classify text",
+        "summary": "Scores text as positive, negative or neutral and routes it down the matching path.",
+        "group": "Examples",
+        "color": "#8a5cd0",
+        "iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 6h16M4 12h10M4 18h6\"/><path d=\"m17 15 3 3-3 3\"/></svg>",
+        "role": "step",
+        "tool": true,
+        "settings": [
+          {
+            "key": "text",
+            "label": "Text to classify",
+            "type": "template",
+            "default": "{{input}}"
+          },
+          {
+            "key": "positive",
+            "label": "Positive words",
+            "type": "text",
+            "default": "good, great, ship, yes, love"
+          },
+          {
+            "key": "negative",
+            "label": "Negative words",
+            "type": "text",
+            "default": "bad, broken, no, fail, hate"
+          },
+          {
+            "key": "signingKey",
+            "label": "Signing key (example secret)",
+            "type": "secret",
+            "description": "Stored on the run machine and passed only to this plugin."
+          }
+        ],
+        "routes": [
+          "positive",
+          "negative",
+          "neutral"
+        ],
+        "inputSchema": {
+          "type": "string"
+        },
+        "outputSchema": {
+          "type": "object"
+        },
+        "cloud": "status",
+        "timeoutSeconds": 30
+      },
+      {
+        "type": "example-blocks.approval",
+        "label": "Approval with countdown",
+        "summary": "Shows a live card, asks the user to approve and routes approved or declined.",
+        "group": "Examples",
+        "color": "#d0803c",
+        "iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12 3 3 5-6\"/></svg>",
+        "role": "step",
+        "tool": true,
+        "settings": [
+          {
+            "key": "question",
+            "label": "Question",
+            "type": "template",
+            "default": "Approve this?\n\n{{input}}",
+            "required": true
+          },
+          {
+            "key": "warmup",
+            "label": "Countdown before asking (seconds)",
+            "type": "number",
+            "default": 5
+          },
+          {
+            "key": "style",
+            "label": "Answer style",
+            "type": "select",
+            "options": [
+              "yesno",
+              "choice"
+            ],
+            "default": "yesno"
+          }
+        ],
+        "routes": [
+          "approved",
+          "declined"
+        ],
+        "cloud": "interact",
+        "timeoutSeconds": 1800
+      },
+      {
+        "type": "example-blocks.ticker",
+        "label": "Ticker",
+        "summary": "Fires an event every few seconds while the run is open.",
+        "group": "Examples",
+        "color": "#2f9e8f",
+        "iconSvg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"13\" r=\"8\"/><path d=\"M12 9v4l2 2M9 2h6\"/></svg>",
+        "role": "trigger",
+        "tool": true,
+        "settings": [
+          {
+            "key": "intervalSeconds",
+            "label": "Interval (seconds)",
+            "type": "number",
+            "default": 10
+          },
+          {
+            "key": "maxTicks",
+            "label": "Stop after ticks (0: never)",
+            "type": "number",
+            "default": 3
+          },
+          {
+            "key": "message",
+            "label": "Message",
+            "type": "text",
+            "default": "tick"
+          }
+        ],
+        "cloud": "status"
+      },
+      {
+        "type": "example-blocks.notes",
+        "label": "House rules",
+        "summary": "Gives connected agents extra instructions (and optionally an MCP server you name).",
+        "group": "Examples",
+        "color": "#7d7d7d",
+        "role": "capability",
+        "settings": [
+          {
+            "key": "rules",
+            "label": "Instructions for connected agents",
+            "type": "textarea",
+            "default": "Answer in at most three sentences.",
+            "required": true
+          },
+          {
+            "key": "mcpCommand",
+            "label": "MCP server command (optional)",
+            "type": "text",
+            "placeholder": "e.g. npx -y @modelcontextprotocol/server-everything"
+          }
+        ],
+        "cloud": "none"
+      }
+    ]
+  },
+  "stateVersion": 1,
+  "author": "Hato contributors",
+  "version": "0.1.0",
+  "pluginPackage": "example-blocks",
+  "pluginType": "Automation",
+  "description": "Example plugin for INC-019: a routed step, a block that asks and updates its card, a trigger and a capability block for visual workflows."
+}

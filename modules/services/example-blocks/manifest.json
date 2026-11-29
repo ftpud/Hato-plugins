@@ -29,14 +29,42 @@
         "role": "step",
         "tool": true,
         "settings": [
-          { "key": "text", "label": "Text to classify", "type": "template", "default": "{{input}}" },
-          { "key": "positive", "label": "Positive words", "type": "text", "default": "good, great, ship, yes, love" },
-          { "key": "negative", "label": "Negative words", "type": "text", "default": "bad, broken, no, fail, hate" },
-          { "key": "signingKey", "label": "Signing key (example secret)", "type": "secret", "description": "Stored on the run machine and passed only to this plugin." }
+          {
+            "key": "text",
+            "label": "Text to classify",
+            "type": "template",
+            "default": "{{input}}"
+          },
+          {
+            "key": "positive",
+            "label": "Positive words",
+            "type": "text",
+            "default": "good, great, ship, yes, love"
+          },
+          {
+            "key": "negative",
+            "label": "Negative words",
+            "type": "text",
+            "default": "bad, broken, no, fail, hate"
+          },
+          {
+            "key": "signingKey",
+            "label": "Signing key (example secret)",
+            "type": "secret",
+            "description": "Stored on the run machine and passed only to this plugin."
+          }
         ],
-        "routes": ["positive", "negative", "neutral"],
-        "inputSchema": { "type": "string" },
-        "outputSchema": { "type": "object" },
+        "routes": [
+          "positive",
+          "negative",
+          "neutral"
+        ],
+        "inputSchema": {
+          "type": "string"
+        },
+        "outputSchema": {
+          "type": "object"
+        },
         "cloud": "status",
         "timeoutSeconds": 30
       },
@@ -50,11 +78,34 @@
         "role": "step",
         "tool": true,
         "settings": [
-          { "key": "question", "label": "Question", "type": "template", "default": "Approve this?\n\n{{input}}", "required": true },
-          { "key": "warmup", "label": "Countdown before asking (seconds)", "type": "number", "default": 5 },
-          { "key": "style", "label": "Answer style", "type": "select", "options": ["yesno", "choice"], "default": "yesno" }
+          {
+            "key": "question",
+            "label": "Question",
+            "type": "template",
+            "default": "Approve this?\n\n{{input}}",
+            "required": true
+          },
+          {
+            "key": "warmup",
+            "label": "Countdown before asking (seconds)",
+            "type": "number",
+            "default": 5
+          },
+          {
+            "key": "style",
+            "label": "Answer style",
+            "type": "select",
+            "options": [
+              "yesno",
+              "choice"
+            ],
+            "default": "yesno"
+          }
         ],
-        "routes": ["approved", "declined"],
+        "routes": [
+          "approved",
+          "declined"
+        ],
         "cloud": "interact",
         "timeoutSeconds": 1800
       },
@@ -68,9 +119,24 @@
         "role": "trigger",
         "tool": true,
         "settings": [
-          { "key": "intervalSeconds", "label": "Interval (seconds)", "type": "number", "default": 10 },
-          { "key": "maxTicks", "label": "Stop after ticks (0: never)", "type": "number", "default": 3 },
-          { "key": "message", "label": "Message", "type": "text", "default": "tick" }
+          {
+            "key": "intervalSeconds",
+            "label": "Interval (seconds)",
+            "type": "number",
+            "default": 10
+          },
+          {
+            "key": "maxTicks",
+            "label": "Stop after ticks (0: never)",
+            "type": "number",
+            "default": 3
+          },
+          {
+            "key": "message",
+            "label": "Message",
+            "type": "text",
+            "default": "tick"
+          }
         ],
         "cloud": "status"
       },
@@ -82,8 +148,19 @@
         "color": "#7d7d7d",
         "role": "capability",
         "settings": [
-          { "key": "rules", "label": "Instructions for connected agents", "type": "textarea", "default": "Answer in at most three sentences.", "required": true },
-          { "key": "mcpCommand", "label": "MCP server command (optional)", "type": "text", "placeholder": "e.g. npx -y @modelcontextprotocol/server-everything" }
+          {
+            "key": "rules",
+            "label": "Instructions for connected agents",
+            "type": "textarea",
+            "default": "Answer in at most three sentences.",
+            "required": true
+          },
+          {
+            "key": "mcpCommand",
+            "label": "MCP server command (optional)",
+            "type": "text",
+            "placeholder": "e.g. npx -y @modelcontextprotocol/server-everything"
+          }
         ],
         "cloud": "none"
       }
