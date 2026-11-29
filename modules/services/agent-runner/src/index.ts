@@ -379,7 +379,6 @@ async function start(ctx:ModuleContext,s:AgentSession,preserveConversation=false
     c.resumeSession=!!init.agentCapabilities?.sessionCapabilities?.resume;
     s.promptImages=init.agentCapabilities?.promptCapabilities?.image===true;
     c.systemPrompt=!!init.agentCapabilities?.sessionCapabilities?.systemPrompt;
-    const currentInstructions=instructionContext(s,await readInstructions(ctx,s));
     const fullInstructions=instructionContext({...s,contextSent:false,systemPromptSent:false,progressInstruction:undefined,sentDigests:undefined},await readInstructions(ctx,s));
     let trustedInstructions=[s.workspaceMcp?PROGRESS_INSTRUCTION:PROGRESS_MARKER_INSTRUCTION,fullInstructions.preamble,fullInstructions.index].filter(Boolean).join("\n\n");
     let systemPrompt=acpSystemPrompt(init.agentCapabilities,trustedInstructions);
@@ -416,7 +415,9 @@ async function start(ctx:ModuleContext,s:AgentSession,preserveConversation=false
         ctx.log.warn(`provider resume failed for ${s.name}; starting a new provider session`,errMsg(lastError));
         const hadHistory=!!s.contextSent;
         s.sessionId=null;s.contextSent=false;s.progressInstruction=undefined;c.firstPrompt=true;s.handoffPending=true;s.systemPromptSent=false;
-        trustedInstructions=[s.workspaceMcp?PROGRESS_INSTRUCTION:PROGRESS_MARKER_INSTRUCTION,currentInstructions.preamble,currentInstructions.index].filter(Boolean).join("\n\n");
+        // A new provider session has seen nothing: it gets the full instructions, which is also
+        // what prompt() compares against (a partial set here made prompt() restart forever).
+        trustedInstructions=[s.workspaceMcp?PROGRESS_INSTRUCTION:PROGRESS_MARKER_INSTRUCTION,fullInstructions.preamble,fullInstructions.index].filter(Boolean).join("\n\n");
         systemPrompt=acpSystemPrompt(init.agentCapabilities,trustedInstructions);
         lifecycle={cwd:s.root,mcpServers:sessionServers,...(systemPrompt?{systemPrompt}:{})};
         if(hadHistory)await message(ctx,s,"system",`The provider could not resume its previous session (${errMsg(lastError)}). Started a new one: a bounded dialogue handoff will accompany the next prompt.`);
@@ -465,7 +466,7 @@ async function cancelTurn(ctx:ModuleContext,c:Live) {
 function promptBlocks(text:string,images:ImageAttachment[]) {
   return [...(text?[{type:"text",text}]:[]),...images.map(i=>({type:"image",mimeType:i.mimeType,data:i.data}))];
 }
-async function prompt(ctx:ModuleContext,c:Live,text:string,images:ImageAttachment[]=[]) {
+async function prompt(ctx:ModuleContext,c:Live,text:string,images:ImageAttachment[]=[],refreshed=false) {
   const s=c.session;
   if(s.status!=="ready")throw new Error("Agent is not idle");
   const currentInstructions=await readInstructions(ctx,s);
@@ -473,10 +474,11 @@ async function prompt(ctx:ModuleContext,c:Live,text:string,images:ImageAttachmen
   if(c.systemPrompt) {
     const full=instructionContext({...s,contextSent:false,systemPromptSent:false,progressInstruction:undefined,sentDigests:undefined},currentInstructions);
     const trusted=[s.workspaceMcp?PROGRESS_INSTRUCTION:PROGRESS_MARKER_INSTRUCTION,full.preamble,full.index].filter(Boolean).join("\n\n");
-    if(!s.systemPromptSent || s.systemPrompt!==trusted) {
+    // Restart once to refresh the system prompt; never loop if the restart still differs.
+    if(!refreshed && (!s.systemPromptSent || s.systemPrompt!==trusted)) {
       if(s.sessionId && !c.loadSession && !c.resumeSession)throw new Error("Provider cannot refresh system instructions without a new conversation");
       await stop(ctx,s.id);
-      return prompt(ctx,await start(ctx,s,true),text,images);
+      return prompt(ctx,await start(ctx,s,true),text,images,true);
     }
   }
   const handoff = s.handoffPending ? chatHandoff((await ctx.host.db.query<any>(db,"SELECT role,text FROM messages WHERE session_id=? AND role IN ('user','assistant') ORDER BY seq DESC LIMIT 12",[s.id])).reverse()) : "";
