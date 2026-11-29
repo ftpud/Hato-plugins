@@ -1,5 +1,5 @@
 import { providerMcpLaunch } from "@hato/sdk/provider-mcp";
-import { updateSubagents, knownSubagent, disconnectSubagents, hasWorkingSubagents, openCodeChildUpdate, OPENCODE_CHILD_UPDATE, OPENCODE_CHILD_OPT_IN, type AcpSubagents } from "@hato/sdk/acp-subagents";
+import { updateSubagents, knownSubagent, disconnectSubagents, hasWorkingSubagents, isTaggedChildTraffic, SUBAGENT_CONTINUATION_MS, openCodeChildUpdate, OPENCODE_CHILD_UPDATE, OPENCODE_CHILD_OPT_IN, type AcpSubagents } from "@hato/sdk/acp-subagents";
 import { authMethods, sessionPage, terminalAuthEnvironment, acpSystemPrompt } from "@hato/sdk/acp-protocol";
 // acp: Agent Client Protocol (agentclientprotocol.com) client implemented in TS over generic
 // process stdio streams. The agent process runs ON the workspace's machine with cwd = the exact
@@ -615,7 +615,7 @@ function finishProviderTurn(ctx: ModuleContext, c: Conn, result: { stopReason?: 
   });
 }
 
-function armProviderTurnIdle(ctx: ModuleContext, c: Conn) {
+function armProviderTurnIdle(ctx: ModuleContext, c: Conn, idleMs = 1500) {
   const pt = c.providerTurn;
   if (!pt || pt.id !== "implicit") return;
   if (pt.idleTimer) clearTimeout(pt.idleTimer);
@@ -630,7 +630,7 @@ function armProviderTurnIdle(ctx: ModuleContext, c: Conn) {
       return;
     }
     finishProviderTurn(ctx, c);
-  }, 1500);
+  }, idleMs);
 }
 
 const STREAM_UPDATES = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
@@ -687,16 +687,25 @@ async function wire(ctx: ModuleContext, c: Conn, nextId: number, partial = "") {
     if (method === "session/update" && params && params.update) {
       if (!sessionMatches(c, params)) { ctx.log.warn(`ignored ACP update for foreign session ${String(params.sessionId)}`); return; }
       const u = params.update;
-      const childUpdate = knownSubagent(c.childSessions, params.sessionId);
+      const childUpdate = knownSubagent(c.childSessions, params.sessionId) || isTaggedChildTraffic(params);
+      const hadWorkingChildren = hasWorkingSubagents(c.childSessions);
       if (updateSubagents(c.childSessions, c.loadingSessionId || c.sessionId, params, c.loadingHistory === true)) {
         emitStatus(ctx, c);
       }
       // Child traffic must never overwrite the parent's configuration, usage or transcript.
       if (childUpdate || u.sessionUpdate === "subagent_update" || u.sessionUpdate === "_hato_child_status") {
-        armProviderTurnIdle(ctx, c);
+        // A parent whose turn already ended continues with its subagents' results without a
+        // prompt: keep it working across that gap instead of reporting it done.
+        if (!c.loadingHistory && hadWorkingChildren && !hasWorkingSubagents(c.childSessions) && !c.activeTurn && !c.providerTurn && c.status === "ready") {
+          c.providerTurn = { id: "implicit" };
+          c.status = "busy";
+          c.error = null;
+          emitStatus(ctx, c);
+          armProviderTurnIdle(ctx, c, SUBAGENT_CONTINUATION_MS);
+        } else armProviderTurnIdle(ctx, c);
         return;
       }
-      if (!c.loadingHistory && u.sessionUpdate === "async_task_spawned" && u.taskType === "turn" && typeof u.asyncTaskId === "string" && !c.activeTurn && c.status === "ready") {
+      if (!c.loadingHistory && u.sessionUpdate === "async_task_spawned" && u.taskType === "turn" && typeof u.asyncTaskId === "string" && !c.activeTurn && (c.status === "ready" || c.providerTurn?.id === "implicit")) {
         clearProviderTurn(c);
         c.providerTurn = { id: u.asyncTaskId };
         c.status = "busy";

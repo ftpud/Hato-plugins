@@ -1,6 +1,6 @@
 import { chatHandoff } from "@hato/sdk/chat-handoff";
 import { acpSystemPrompt } from "@hato/sdk/acp-protocol";
-import { updateSubagents, knownSubagent, disconnectSubagents, openCodeChildUpdate, OPENCODE_CHILD_UPDATE, OPENCODE_CHILD_OPT_IN } from "@hato/sdk/acp-subagents";
+import { updateSubagents, knownSubagent, disconnectSubagents, openCodeChildUpdate, OPENCODE_CHILD_UPDATE, OPENCODE_CHILD_OPT_IN, hasWorkingSubagents, isTaggedChildTraffic, SUBAGENT_CONTINUATION_MS } from "@hato/sdk/acp-subagents";
 import { providerMcpLaunch } from "@hato/sdk/provider-mcp";
 // Standalone ACP controller. No dependency on desktop workspace/chat services. This plugin runs
 // in hatod, so protocol requests, permissions and history survive desktop disconnection.
@@ -29,7 +29,8 @@ interface Live {
   loadingHistory?: boolean;
   systemPrompt: boolean;
   mcpStartupFailures?: Record<string, string>;
-  providerTurn?: { id: string; output: string };
+  /** A turn the provider runs without a prompt: an async task, or "implicit" work seen as stream traffic. */
+  providerTurn?: { id: string; output: string; idleTimer?: ReturnType<typeof setTimeout> };
   turn: number; stderr: string;
   toolTitles?: Map<string, string>;
   /** Cancels a turn that outlives the machine's maxTurnMinutes. */
@@ -138,7 +139,8 @@ function update(ctx:ModuleContext,c:Live,u:any) {
     const name=/^mcp__(.+)__startup$/.exec(u.title)?.[1];
     if(name)(c.mcpStartupFailures??=Object.create(null))[name]="Codex reported that this MCP server did not start.";
   }
-  if(kind==="async_task_spawned" && u.taskType==="turn" && typeof u.asyncTaskId==="string" && c.session.status==="ready") {
+  if(kind==="async_task_spawned" && u.taskType==="turn" && typeof u.asyncTaskId==="string" && (c.session.status==="ready"||c.providerTurn?.id===IMPLICIT)) {
+    if(c.providerTurn?.idleTimer)clearTimeout(c.providerTurn.idleTimer);
     c.providerTurn={id:u.asyncTaskId,output:""};
     c.turn=Math.max(c.turn+1,Date.now());
     c.cancelSent=false;c.session.status="busy";c.session.error=null;c.session.progress=null;c.progressTail="";
@@ -175,6 +177,37 @@ function update(ctx:ModuleContext,c:Live,u:any) {
   else if(kind==="current_mode_update"&&c.session.modes) { c.session.modes={...c.session.modes,currentModeId:u.currentModeId};void persist(ctx,c.session); }
   else if(kind==="usage_update") { c.session.usage=reportedUsage(u);void persist(ctx,c.session); }
   else if(kind==="available_commands_update") { c.session.commands=providerCommands(u.availableCommands);void persist(ctx,c.session); }
+}
+const IMPLICIT="implicit";
+const STREAM_UPDATES=new Set(["agent_message_chunk","agent_thought_chunk","tool_call","tool_call_update","plan"]);
+/** Work the agent does without a prompt (it continues after its subagents finish, or streams a
+ *  follow-up): shown as busy until it has been quiet for `ms`. Not reported to workflows. */
+function startImplicitTurn(ctx:ModuleContext,c:Live,ms=1500) {
+  if(c.session.status!=="ready"||c.providerTurn||c.stopping)return;
+  c.providerTurn={id:IMPLICIT,output:""};
+  c.session.status="busy";c.session.error=null;
+  void persist(ctx,c.session);
+  armImplicitTurn(ctx,c,ms);
+}
+function armImplicitTurn(ctx:ModuleContext,c:Live,ms=1500) {
+  const pt=c.providerTurn;
+  if(!pt||pt.id!==IMPLICIT)return;
+  if(pt.idleTimer)clearTimeout(pt.idleTimer);
+  pt.idleTimer=setTimeout(()=>{
+    if(c.providerTurn!==pt||c.stopping||live.get(c.session.id)!==c)return;
+    if(c.permissions.size||hasWorkingSubagents(c.session.childSessions)){armImplicitTurn(ctx,c);return;}
+    c.providerTurn=undefined;
+    if(c.session.status==="busy"||c.session.status==="waiting")c.session.status="ready";
+    void persist(ctx,c.session).then(()=>drainQueued(ctx,c)).catch(e=>ctx.log.warn("implicit turn",errMsg(e)));
+  },ms);
+}
+/** Send messages queued while the agent was busy, once it is idle again. */
+async function drainQueued(ctx:ModuleContext,c:Live) {
+  const s=c.session;
+  if(s.status!=="ready"||!c.queued.length||c.stopping||live.get(s.id)!==c)return;
+  const next=c.queued.join("\n\n");c.queued=[];
+  await ctx.host.db.exec(db,"UPDATE sessions SET queue_json='[]' WHERE id=?",[s.id]);
+  await prompt(ctx,c,next);
 }
 function emitProviderTurn(ctx:ModuleContext,c:Live,event:Record<string,unknown>) {
   if(c.session.workflow)ctx.events.emit("agent-runner.providerTurn",{...event,sessionId:c.session.id,workflow:c.session.workflow});
@@ -311,6 +344,9 @@ async function start(ctx:ModuleContext,s:AgentSession,preserveConversation=false
     // Claude wakeups (finished background tasks) run turns nobody prompted; track them as busy so
     // chats and workflows show the work. Workflows can opt out via their setting.
     const trackProviderTurns=s.profile.provider==="claude" && s.trackAutonomousClaudeTurns!==false;
+    // Unprompted work (continuing after subagents, follow-ups) shows as busy, except for workflow
+    // sessions that opted out of tracking autonomous Claude turns.
+    const implicitTurns=!(s.workflow && s.profile.provider==="claude" && s.trackAutonomousClaudeTurns===false);
     const onNotification=(method:string,params:any):void=>{
       // OpenCode child lifecycle/traffic: replayed as ordinary tagged root updates.
       if(!connection.stopping && (method===OPENCODE_CHILD_UPDATE || method===`_${OPENCODE_CHILD_UPDATE}`)) {
@@ -322,13 +358,22 @@ async function start(ctx:ModuleContext,s:AgentSession,preserveConversation=false
       const children=s.childSessions??={};
       if(params?.sessionId!==s.sessionId && !knownSubagent(children,params?.sessionId))return;
       const u=params.update||{};
-      const childUpdate=knownSubagent(children,params?.sessionId);
+      const childUpdate=knownSubagent(children,params?.sessionId)||isTaggedChildTraffic(params);
+      const hadWorkingChildren=hasWorkingSubagents(children);
       if(updateSubagents(children,s.sessionId,params,connection.loadingHistory===true))void persist(ctx,s);
-      if(childUpdate || u.sessionUpdate==="subagent_update" || u.sessionUpdate==="_hato_child_status")return;
+      if(childUpdate || u.sessionUpdate==="subagent_update" || u.sessionUpdate==="_hato_child_status") {
+        // The parent continues with its subagents' results without a prompt: keep it working.
+        if(implicitTurns && !connection.loadingHistory && hadWorkingChildren && !hasWorkingSubagents(children))startImplicitTurn(ctx,connection,SUBAGENT_CONTINUATION_MS);
+        return;
+      }
       if(connection.loadingHistory&&["user_message_chunk","agent_message_chunk","agent_thought_chunk","tool_call","tool_call_update","plan"].includes(u.sessionUpdate))return;
       if(!trackProviderTurns && (u.sessionUpdate==="async_task_spawned" || u.sessionUpdate==="async_task_state_update"))return;
       if(s.status==="starting" && ["user_message_chunk","agent_message_chunk","agent_thought_chunk","tool_call","tool_call_update","plan","async_task_spawned","async_task_state_update"].includes(u.sessionUpdate)) {
         if(u._meta?.claudeCode?.kind!=="mcpServerStatus" && !String(u.toolCallId||"").startsWith("mcp_startup."))return;
+      }
+      if(implicitTurns && !connection.loadingHistory && STREAM_UPDATES.has(u.sessionUpdate)) {
+        if(s.status==="ready")startImplicitTurn(ctx,connection);
+        else armImplicitTurn(ctx,connection);
       }
       update(ctx,connection,u);
     };
@@ -460,7 +505,7 @@ async function cancelTurn(ctx:ModuleContext,c:Live) {
   if(c.turnTimer){clearTimeout(c.turnTimer);c.turnTimer=undefined;}
   for(const p of c.permissions.values())p.resolve({outcome:{outcome:"cancelled"}});c.permissions.clear();
   await ctx.host.db.exec(db,"UPDATE permissions SET resolved=1 WHERE session_id=?",[c.session.id]);
-  if(c.providerTurn)await request(c,"_session/async_task/stop",{sessionId:c.session.sessionId,asyncTaskId:c.providerTurn.id});
+  if(c.providerTurn&&c.providerTurn.id!==IMPLICIT)await request(c,"_session/async_task/stop",{sessionId:c.session.sessionId,asyncTaskId:c.providerTurn.id});
   else await c.peer.notify("session/cancel",{sessionId:c.session.sessionId});
 }
 function promptBlocks(text:string,images:ImageAttachment[]) {
@@ -506,11 +551,7 @@ async function prompt(ctx:ModuleContext,c:Live,text:string,images:ImageAttachmen
     s.status="ready";
     const ended=message(ctx,s,"system",`Turn ended: ${r.stopReason||"complete"}`);
     await Promise.all([cleanup,ended]);await persist(ctx,s);
-    if(s.status==="ready" && c.queued.length) {
-      const next=c.queued.join("\n\n");c.queued=[];
-      await ctx.host.db.exec(db,"UPDATE sessions SET queue_json='[]' WHERE id=?",[s.id]);
-      await prompt(ctx,c,next);
-    }
+    await drainQueued(ctx,c);
   },async e=>{
     if(c.stopping||c.turn!==turn)return;
     if(live.get(s.id)!==c)return;
