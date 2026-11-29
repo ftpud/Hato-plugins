@@ -5,6 +5,7 @@ import type { AppModule, ModuleContext, UiNode } from "@hato/sdk/types";
 import { debounce, errMsg } from "@hato/sdk/runtime";
 import { directories, matchingFileEntries, treeRows, type Entry } from "./model";
 import { uiIcons } from "@hato/sdk/ui-icons";
+import { displayPath, hostOs, revealLabel, workspaceOs, type MachineOs } from "@hato/sdk/platform";
 let presentation: FilePresentationClient | null = null;
 let ws: any = null;
 let dirs = new Map<string, Entry[]>();
@@ -28,6 +29,10 @@ let gitFiles: { path: string; kind: string }[] = [];
 let gitVersion = 0;
 let grep: any = null;
 let grepSoon: () => void = () => {};
+/** Set on activate: render has no context. */
+let desktopOs: MachineOs = "posix";
+let canReveal = false;
+let machineOs: MachineOs = "posix";
 
 async function refreshGit(ctx: ModuleContext) {
   const version = ++gitVersion, workspaceId = ws?.id;
@@ -137,10 +142,14 @@ const mod: AppModule = {
     presentation = new FilePresentationClient(ctx);
     searchSoon = debounce(() => { void search(ctx); }, 160);
     grepSoon = debounce(() => { void search(ctx); }, 450);
+    desktopOs = hostOs(ctx);
+    canReveal = typeof ctx.host?.ui?.revealPath === "function";
+    const trackOs = () => { machineOs = ws ? workspaceOs(ctx, ws) : desktopOs; };
     ws = ctx.state.get("workspace.selected") || null;
+    trackOs();
     watchState = ctx.state.get("files.watch") || null;
     ctx.state.watch("files.watch", (v: any) => { watchState = v; ctx.ui.invalidate(); });
-    ctx.state.watch("workspace.selected", (next: any) => { const changed = ws?.id !== next?.id; ws = next; if (changed) void reset(ctx); else ctx.ui.invalidate(); });
+    ctx.state.watch("workspace.selected", (next: any) => { const changed = ws?.id !== next?.id; ws = next; trackOs(); if (changed) void reset(ctx); else ctx.ui.invalidate(); });
     const gitSoon = debounce(() => { void refreshGit(ctx); }, 300);
     ctx.events.on("files.indexed", (event: any) => { if (event.workspaceId === ws?.id && query.trim() && !contentMode) searchSoon(); });
     ctx.events.on("git.changed", (event: any) => { if (event.workspaceId === ws?.id) gitSoon(); });
@@ -175,7 +184,7 @@ const mod: AppModule = {
     if (!ws) children.push({ type: "label", key: "none", text: "Select a project or task.", color: "muted", padding: 8 });
     else {
       children.push({ type: "row", key: "tools", gap: 4, children: [
-        { type: "label", key: "count", text: count, size: "xs", color: "muted", grow: true, tooltip: filtering ? "Search covers workspace paths, excluding .git object storage. Project paths are cached, including collapsed folders. Hidden ignored folders are skipped before traversal; results update while indexing. Up to 1,000 matches are shown." : "Folders load as you expand them; filtering searches the workspace." },
+        { type: "label", key: "count", text: count, size: "xs", color: "muted", grow: true, tooltip: ws.rootAbsolutePath && !filtering ? `${displayPath(ws.rootAbsolutePath, ".", machineOs)}\nFolders load as you expand them; filtering searches the workspace.` : filtering ? "Search covers workspace paths, excluding .git object storage. Project paths are cached, including collapsed folders. Hidden ignored folders are skipped before traversal; results update while indexing. Up to 1,000 matches are shown." : "Folders load as you expand them; filtering searches the workspace." },
         { type: "button", key: "reveal", text: "", iconSvg: uiIcons["locate"], action: "reveal", small: true, variant: "ghost", disabled: !ws.view?.previewPath, tooltip: "Reveal selected file" },
         { type: "button", key: "collapse", text: "", iconSvg: uiIcons["collapse"], action: "collapseAll", small: true, variant: "ghost", tooltip: "Collapse all folders" },
         ...(canTransfer ? [{ type: "button", key: "upload", text: "", iconSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/></svg>`, action: "upload", small: true, variant: "ghost", tooltip: "Upload file to workspace root" } as UiNode] : []),
@@ -192,10 +201,11 @@ const mod: AppModule = {
         expandedIconSvg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m5 9 7 7 7-7"/></svg>', rows: rows.map(row => {
           const change = gitFiles.find(file => file.path === row.key);
           const below = row.expandable && gitFiles.some(file => file.path.startsWith(row.key + "/"));
-          const contextMenu = row.expandable
-            ? [{ text: "Upload File…", action: "upload" }]
-            : [{ text: "Download File…", action: "download" }];
-          return { ...row, contextMenu: canTransfer ? contextMenu : undefined, ...presentation?.get(ws.id, row.key, row.expandable ? "dir" : "file"), badge: pending.has(row.key) ? "…" : change ? ({ modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "!", copied: "C", typechange: "T" } as Record<string, string>)[change.kind] || "M" : below ? "•" : "" };
+          const contextMenu = [
+            ...(canTransfer ? [row.expandable ? { text: "Upload File…", action: "upload" } : { text: "Download File…", action: "download" }] : []),
+            ...(canReveal && ws.location === "local" ? [{ text: revealLabel(desktopOs), action: "revealInOs" }] : []),
+          ];
+          return { ...row, tooltip: ws.rootAbsolutePath ? displayPath(ws.rootAbsolutePath, row.key, machineOs) : undefined, contextMenu: contextMenu.length ? contextMenu : undefined, ...presentation?.get(ws.id, row.key, row.expandable ? "dir" : "file"), badge: pending.has(row.key) ? "…" : change ? ({ modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "!", copied: "C", typechange: "T" } as Record<string, string>)[change.kind] || "M" : below ? "•" : "" };
         }), selectAction: "open", expandAction: "expand", style: { fontWeight: 400 }, grow: true });
     }
     return { type: "column", key: "explorer-root", gap: 4, padding: 8, grow: true, children };
@@ -215,6 +225,10 @@ const mod: AppModule = {
           ctx.host.ui.toast("info", ev.action === "upload" ? "File uploaded" : "File downloaded");
           ctx.ui.invalidate();
         }
+        return;
+      }
+      if (ev.action === "revealInOs") {
+        if (ev.rowKey) await ctx.modules.call("files", "reveal", { workspaceId, path: ev.rowKey });
         return;
       }
       if (ev.action === "filter") {

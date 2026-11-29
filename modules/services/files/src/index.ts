@@ -199,6 +199,15 @@ const mod: AppModule = {
       const d = await desc(ctx, a.workspaceId);
       return grepFiles(ctx, d, query, !a.hideIgnored, Math.min(2000, Math.max(1, Number(a.maxMatches) || 500)));
     },
+    /** Show a workspace file or folder in the desktop's file manager (local workspaces only). */
+    async reveal(ctx, a) {
+      if (typeof ctx.host.ui.revealPath !== "function") throw new Error("Showing files in the file manager requires a newer Hato host");
+      const d = await desc(ctx, a.workspaceId);
+      if (d.location !== "local") throw new Error("Only files on this computer can be shown in the file manager");
+      const g = await workspaceGrant(ctx, d, "fs");
+      await ctx.host.ui.revealPath(g.grant, cleanRel(a.path));
+      return { revealed: true };
+    },
     async transfer(ctx, a) {
       if (typeof ctx.host.fs.importFile !== "function" || typeof ctx.host.fs.exportFile !== "function") {
         throw new Error("File transfers require a newer Hato host");

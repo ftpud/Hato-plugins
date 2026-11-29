@@ -29,6 +29,11 @@
             "--stdio"
           ],
           "installHint": "On the workspace machine: npm install -g typescript-language-server typescript@6 (requires Node.js).",
+          "installHints": {
+            "windows": "Press Install missing dependencies, or install Node.js (https://nodejs.org or winget install OpenJS.NodeJS.LTS), then in PowerShell: npm install -g typescript-language-server typescript@6. Hato finds the npm shim in %APPDATA%\\npm.",
+            "macos": "Press Install missing dependencies, or install Node.js (brew install node), then: npm install -g typescript-language-server typescript@6.",
+            "linux": "Press Install missing dependencies, or install Node.js from your package manager or nodejs.org, then: npm install -g typescript-language-server typescript@6 (use a user npm prefix if global installs need sudo)."
+          },
           "initializationOptions": {
             "tsserver": {
               "useSyntaxServer": "never"
@@ -58,6 +63,11 @@
             "--stdio"
           ],
           "installHint": "On the workspace machine: npm install -g typescript-language-server typescript@6 (requires Node.js).",
+          "installHints": {
+            "windows": "Press Install missing dependencies, or install Node.js (https://nodejs.org or winget install OpenJS.NodeJS.LTS), then in PowerShell: npm install -g typescript-language-server typescript@6. Hato finds the npm shim in %APPDATA%\\npm.",
+            "macos": "Press Install missing dependencies, or install Node.js (brew install node), then: npm install -g typescript-language-server typescript@6.",
+            "linux": "Press Install missing dependencies, or install Node.js from your package manager or nodejs.org, then: npm install -g typescript-language-server typescript@6 (use a user npm prefix if global installs need sudo)."
+          },
           "initializationOptions": {
             "tsserver": {
               "useSyntaxServer": "never"
@@ -89,6 +99,11 @@
             "--stdio"
           ],
           "installHint": "On the workspace machine: npm install -g typescript-language-server typescript@6 (requires Node.js).",
+          "installHints": {
+            "windows": "Press Install missing dependencies, or install Node.js (https://nodejs.org or winget install OpenJS.NodeJS.LTS), then in PowerShell: npm install -g typescript-language-server typescript@6. Hato finds the npm shim in %APPDATA%\\npm.",
+            "macos": "Press Install missing dependencies, or install Node.js (brew install node), then: npm install -g typescript-language-server typescript@6.",
+            "linux": "Press Install missing dependencies, or install Node.js from your package manager or nodejs.org, then: npm install -g typescript-language-server typescript@6 (use a user npm prefix if global installs need sudo)."
+          },
           "initializationOptions": {
             "tsserver": {
               "useSyntaxServer": "never"
@@ -118,6 +133,11 @@
             "--stdio"
           ],
           "installHint": "On the workspace machine: npm install -g typescript-language-server typescript@6 (requires Node.js).",
+          "installHints": {
+            "windows": "Press Install missing dependencies, or install Node.js (https://nodejs.org or winget install OpenJS.NodeJS.LTS), then in PowerShell: npm install -g typescript-language-server typescript@6. Hato finds the npm shim in %APPDATA%\\npm.",
+            "macos": "Press Install missing dependencies, or install Node.js (brew install node), then: npm install -g typescript-language-server typescript@6.",
+            "linux": "Press Install missing dependencies, or install Node.js from your package manager or nodejs.org, then: npm install -g typescript-language-server typescript@6 (use a user npm prefix if global installs need sudo)."
+          },
           "initializationOptions": {
             "tsserver": {
               "useSyntaxServer": "never"

@@ -72,7 +72,11 @@ function enforcedSection(): UiNode[] {
     ...(denied.includes("*") ? [{ type: "status", key: "all-blocked", text: "Every capability is blocked (the daemon's saved limits could not be read). Save any change to replace them.", level: "warn" } as UiNode] : []),
     select("max-procs", "Programs started by plugins", p.maxProcesses, "maxProcesses", COUNT_OPTIONS("programs")),
     select("max-terms", "Terminals opened by plugins", p.maxTerminals, "maxTerminals", COUNT_OPTIONS("terminals")),
-    select("memory", "Memory per program (with everything it starts on Windows)", p.processMemoryMb, "processMemoryMb", MEMORY_OPTIONS),
+    // Older daemons omit `memoryLimitSupported`; only an explicit false (macOS) hides the choice.
+    ...(e.memoryLimitSupported === false
+      ? [{ type: "select", key: "memory", label: "Memory per program", value: "0", action: "enforced:processMemoryMb", options: [{ value: "0", label: "Not available on macOS" }], disabled: true,
+          tooltip: "macOS cannot limit how much memory a program uses, so this machine applies the other limits only." } as UiNode]
+      : [select("memory", "Memory per program (with everything it starts on Windows)", p.processMemoryMb, "processMemoryMb", MEMORY_OPTIONS)]),
     { type: "column", key: "roots", gap: 3, children: [
       { type: "label", key: "l", text: "Folders plugins may use (absolute paths, comma-separated, empty = any)", size: "xs", color: "muted", wrap: true },
       { type: "textInput", key: "roots-input", value: (p.fsRoots || []).join(", "), placeholder: "any folder", submitAction: "enforcedRoots", disabled: !!busy },
@@ -81,7 +85,7 @@ function enforcedSection(): UiNode[] {
       { type: "label", key: "denials-h", text: "Recently refused", size: "xs", color: "muted" } as UiNode,
       ...e.denials.slice(0, 5).map((d: any, i: number): UiNode => ({ type: "label", key: `denial:${i}`, text: `${d.module}: ${d.reason}`, size: "xs", color: "warning", wrap: true, tooltip: `${d.op} · ${d.time}` })),
     ] : []),
-    { type: "label", key: "enforced-note", text: "The daemon checks these on every request from its plugins, including ones already running, and keeps them across restarts. Programs those plugins start (such as an agent's own commands) run as your user: only the program count and memory limits apply to them.", size: "xs", color: "muted", wrap: true },
+    { type: "label", key: "enforced-note", text: `The daemon checks these on every request from its plugins, including ones already running, and keeps them across restarts. Programs those plugins start (such as an agent's own commands) run as your user: ${e.memoryLimitSupported === false ? "only the program count limit applies" : "only the program count and memory limits apply"} to them.`, size: "xs", color: "muted", wrap: true },
   ];
 }
 

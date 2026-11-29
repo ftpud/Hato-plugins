@@ -27,6 +27,7 @@ import type { OpenLocation } from "@hato/sdk/run";
 import type { RunCandidate } from "@hato/sdk/run-configurations";
 import { bpEditor, debugAvailable, debugEditorFields, debugHoverFields, hoverEvent, debugTypes, editorEvent, editorPopover, gutterTooltip, hasRunMarker, initDebug, loadDebug, openEditor, toggleBreakpoint } from "./debug-gutter";
 import { anchoredMotion } from "@hato/sdk/motion";
+import { displayPath, hostOs, revealLabel, workspaceOs, type MachineOs } from "@hato/sdk/platform";
 
 // ---- Git change markers -------------------------------------------------------------------
 // HEAD text per open file; hunks are recomputed locally as the buffer changes.
@@ -172,6 +173,16 @@ function showVirtual(v: Virtual) {
   error = v.error ?? null; languageError = null; hunks = []; hunkView = null;
 }
 const tabTitle = (tab: string) => (ws && virtuals.get(virtualKey(ws.id, tab))?.title) || diffTabPath(tab) || tab;
+/** The activated context (render has none), the desktop OS, and whether the host can show files in
+ *  its file manager. */
+let hostContext: ModuleContext | null = null;
+let desktopOs: MachineOs = "posix";
+let canReveal = false;
+const fileTab = (tab: string) => !diffTabPath(tab) && !parseVirtualTab(tab);
+const tabOs = (): MachineOs => hostContext && ws ? workspaceOs(hostContext, ws) : desktopOs;
+/** A file tab's tooltip: its full path as the workspace machine writes it. */
+const tabTooltip = (tab: string) => diffTabPath(tab) ? `Changes in ${diffTabPath(tab)}` : fileTab(tab) && ws?.rootAbsolutePath ? displayPath(ws.rootAbsolutePath, tab, tabOs()) : tabTitle(tab);
+const revealable = (tab: string) => canReveal && ws?.location === "local" && fileTab(tab);
 
 async function save(ctx: ModuleContext, b: Buffer, force = false) {
   if (b.text === null) return;
@@ -448,6 +459,9 @@ const mod: AppModule = {
   moduleApiVersion: 1,
   async activate(ctx, prev) {
     presentation = new FilePresentationClient(ctx);
+    hostContext = ctx;
+    desktopOs = hostOs(ctx);
+    canReveal = typeof ctx.host?.ui?.revealPath === "function";
     ctx.events.on("terminal-panel.runCodeResult", (result: any) => {
       const pending = shellRequests.get(result?.requestId);
       if (!pending) return;
@@ -699,11 +713,12 @@ const mod: AppModule = {
         const tint = appearance.background ? { background: appearance.background } : {};
         const buttonStyle = { ...tabButtonStyle(active), ...tint };
         return { type: "row", key: path, gap: 0, style: { ...fileTabStyle(active), ...tint }, children: [
-        { type: "button", key: "select", iconSvg: appearance.iconSvg || fileIcons.file, iconColor: appearance.iconColor, text: tabLabel(path), tooltip: diffTabPath(path) ? `Changes in ${diffTabPath(path)}` : tabTitle(path), action: `select:${path}`, middleClickAction: `close:${path}`, contextAction: `tabMenu:${path}`, contextMenu: [
+        { type: "button", key: "select", iconSvg: appearance.iconSvg || fileIcons.file, iconColor: appearance.iconColor, text: tabLabel(path), tooltip: tabTooltip(path), action: `select:${path}`, middleClickAction: `close:${path}`, contextAction: `tabMenu:${path}`, contextMenu: [
           { text: "Close", action: `close:${path}` },
           { text: "Close others", action: "closeOthers", value: path, disabled: tabs.length < 2 },
           { text: "Close all to the right", action: "closeRight", value: path, disabled: tabs.indexOf(path) === tabs.length - 1 },
           { text: "Close all", action: "closeAll", value: path },
+          ...(revealable(path) ? [{ text: revealLabel(desktopOs), action: "revealInOs", value: path }] : []),
         ], small: true, variant: "ghost", style: buttonStyle },
         { type: "button", key: "close", text: "", iconSvg: uiIcons["x"], tooltip: `Close ${tabTitle(path)}`, action: `close:${path}`, small: true, variant: "ghost", style: buttonStyle },
       ] }; }) },
@@ -839,11 +854,12 @@ const mod: AppModule = {
       ] });
     }
     // Compact fallback for a host that has not yet loaded the native context-menu capability.
-    if (tabMenu && tabs.includes(tabMenu)) kids.push({ type: "popover", key: "tab-menu", transition: anchoredMotion, width: 236, top: 34, left: 4, maxHeight: 124,
+    if (tabMenu && tabs.includes(tabMenu)) kids.push({ type: "popover", key: "tab-menu", transition: anchoredMotion, width: 236, top: 34, left: 4, maxHeight: revealable(tabMenu) ? 164 : 124,
       style: { background: "panel", padding: 6, radius: 6, borderWidth: 1, borderColor: "border" }, closeAction: "dismissTabMenu", children: [
         { type: "button", key: "others", text: "Close others", action: "closeOthers", value: tabMenu, variant: "ghost" },
         { type: "button", key: "right", text: "Close all to the right", action: "closeRight", value: tabMenu, variant: "ghost" },
         { type: "button", key: "all", text: "Close all", action: "closeAll", value: tabMenu, variant: "ghost" },
+        ...(revealable(tabMenu) ? [{ type: "button", key: "reveal", text: revealLabel(desktopOs), action: "revealInOs", value: tabMenu, variant: "ghost" } as UiNode] : []),
       ] });
     const history = historyWindow(diffMode, viewerWrap);
     if (history) kids.push(history);
@@ -982,6 +998,10 @@ const mod: AppModule = {
         const path = resolveWorkspaceLink(String(ev.value || ""), ws.rootAbsolutePath, base);
         if (!path) throw new Error(`Cannot open link outside the workspace: ${ev.value}`);
         await ctx.modules.call("workspace", "view.patch", { workspaceId: ws.id, patch: { previewPath: path } });
+      } else if (ev.action === "revealInOs") {
+        const path = typeof ev.value === "string" ? ev.value : tabMenu;
+        tabMenu = null;
+        if (path && revealable(path)) await ctx.modules.call("files", "reveal", { workspaceId: ws.id, path });
       } else if (ev.action === "dismissTabMenu") { tabMenu = null;
       } else if (ev.action.startsWith("tabMenu:")) { tabMenu = ev.action.slice(8);
       } else if (ev.action === "closeRight" || ev.action === "closeAll" || ev.action === "closeOthers") {

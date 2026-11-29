@@ -1,9 +1,9 @@
 // Desktop coordinator; process scopes place each server on its workspace machine (local/SSH).
 import type { AppModule, ModuleContext, StreamSubscription, SettingsSection } from "@hato/sdk/types";
 import { errMsg, targetFor, workspaceGrant, type WorkspaceDescriptor } from "@hato/sdk/runtime";
-import { languageDefinitions, languageForPath, documentUri, definitionLinks, workspacePath, relativeFile, validPosition, type LanguageDefinition, type LanguageServerSpec } from "@hato/sdk/languages";
+import { installHintFor, languageDefinitions, languageForPath, documentUri, definitionLinks, workspacePath, relativeFile, validPosition, type LanguageDefinition, type LanguageServerSpec } from "@hato/sdk/languages";
 import { serverData } from "./server-data";
-import { isAbsolutePath, prepareLaunch, pythonCandidates, workspaceOs } from "@hato/sdk/platform";
+import { hostOs, isAbsolutePath, prepareLaunch, pythonCandidates, workspaceOs } from "@hato/sdk/platform";
 import { exportMcpTools } from "@hato/sdk/mcp";
 import { projectConfiguration, projectServer, documentSymbols } from "./project";
 import { LanguageDependencies } from "./dependencies";
@@ -42,14 +42,15 @@ let stopped = false;
 let dependencies: LanguageDependencies | null = null;
 let mcp: ReturnType<typeof exportMcpTools> | null = null;
 function servers() { return [...new Map(languages.filter(l => l.server).map(l => [l.server!.id, l.server!])).values()]; }
-function sections(): SettingsSection[] {
+function sections(ctx: ModuleContext): SettingsSection[] {
+  const hintOs = selected ? workspaceOs(ctx, selected) : hostOs(ctx);
   return [{ key: "language-service", title: "Language server cache", group: "Languages", fields: [
     { key: "warmSessions", label: "Keep recent servers running", type: "select" as const, value: String(warmSessions),
       options: [1, 2, 3, 5].map(n => ({ value: String(n), label: `${n} ${n === 1 ? "server" : "servers"}` })),
       description: "Reuse language servers and their indexes when switching workspaces. Closed servers retain their on-disk cache." },
   ] }, ...servers().map((server): SettingsSection => ({ key: server.id, title: server.id, group: "Languages", fields: [
     { key: "executable", label: "Language server executable", type: "text", value: paths.get(server.id) || server.executable,
-      description: `${selected && selected.location !== "local" ? "Remote" : "Local"} executable for this workspace. Press Enter to apply. ${server.installHint}` },
+      description: `${selected && selected.location !== "local" ? "Remote" : "Local"} executable for this workspace. Press Enter to apply. ${installHintFor(server, hintOs)}` },
     ...(dependencies?.fields(server) || []),
   ] }))];
 }
@@ -133,7 +134,7 @@ async function start(ctx: ModuleContext, d: WorkspaceDescriptor, server: Languag
     const launch = await prepareLaunch(ctx, grant.grant, workspaceOs(ctx, d), { executable, args, cwd: d.rootAbsolutePath });
     handle = (await ctx.host.process.spawn(grant.grant, { target: await targetFor(ctx, d), executable: launch.executable, args: launch.args, cwd: d.rootAbsolutePath,
       ...((launch as any).env ? { env: (launch as any).env } : {}), loginShell: d.location !== "local" })).handle;
-  } catch (error) { throw new Error(`${server.id} on ${d.machineId}: ${errMsg(error)}. ${server.installHint}`); }
+  } catch (error) { throw new Error(`${server.id} on ${d.machineId}: ${errMsg(error)}. ${installHintFor(server, workspaceOs(ctx, d))}`); }
   const peer = new LspPeer(frame => ctx.host.process.write(handle, frame));
   const s: Session = { key, workspace: d, server, handle, peer, subscriptions: [], documents: new Map(), closing: false, initialized: false, capabilities: {}, queue: Promise.resolve(), stderr: "" };
   peer.onRequest = async (method, params) => {
@@ -203,7 +204,7 @@ async function start(ctx: ModuleContext, d: WorkspaceDescriptor, server: Languag
     await peer.notify("workspace/didChangeConfiguration", { settings: server.settings || {} });
     report(ctx, d, server, { ...(!statuses.get(key)?.importError ? { phase: "ready", message: "Connected; project import may still be running" } : {}), capabilities: s.capabilities });
     return s;
-  } catch (error) { await dispose(ctx, s); throw new Error(`${server.id}: ${errMsg(error)}. ${s.stderr.slice(-1500)} ${server.installHint}`); }
+  } catch (error) { await dispose(ctx, s); throw new Error(`${server.id}: ${errMsg(error)}. ${s.stderr.slice(-1500)} ${installHintFor(server, workspaceOs(ctx, d))}`); }
 }
 async function sessionFor(ctx: ModuleContext, d: WorkspaceDescriptor, server: LanguageServerSpec): Promise<Session> {
   const key = `${d.machineId}|${d.rootAbsolutePath}|${server.id}`;
@@ -288,7 +289,7 @@ const mod: AppModule = {
       if (selected?.id === workspace.id) paths.set(server.id, executable);
       ctx.events.emit("language-service.changed", { workspaceId: workspace.id });
     });
-    publishSettings = exportSettings(ctx, sections, async (section, key, value) => {
+    publishSettings = exportSettings(ctx, () => sections(ctx), async (section, key, value) => {
       if (section === "language-service" && key === "warmSessions") {
         const limit = Number(value);
         if (typeof value !== "string" || ![1, 2, 3, 5].includes(limit)) throw new Error("Choose a valid server cache size");

@@ -1,7 +1,9 @@
 // Git-aware helpers for the files service: which paths .gitignore hides, and content search.
-// Outside a Git repository nothing is treated as ignored and content search falls back to grep.
+// Outside a Git repository nothing is treated as ignored and content search falls back to grep
+// (Linux, macOS) or ripgrep and then a scoped filesystem walk (Windows has no grep).
 import type { ModuleContext, RunResult } from "@hato/sdk/types";
 import { targetFor, withWorkspace, workspaceGrant, type WorkspaceDescriptor } from "@hato/sdk/runtime";
+import { workspaceOs } from "@hato/sdk/platform";
 
 async function run(ctx: ModuleContext, d: WorkspaceDescriptor, executable: string, args: string[], stdin?: string, limitBytes = 4 << 20, timeoutMs = 30000): Promise<RunResult> {
   return withWorkspace(ctx, d, async () => {
@@ -26,7 +28,8 @@ export async function ignoredAmong(ctx: ModuleContext, d: WorkspaceDescriptor, e
   return out;
 }
 
-export interface IgnoredSet { dirs: string[]; files: Set<string> }
+/** `fold`: paths compare case-insensitively (Windows), so entries are stored lower-cased. */
+export interface IgnoredSet { dirs: string[]; files: Set<string>; fold?: boolean }
 const ignoredCache = new Map<string, { time: number; pending: Promise<IgnoredSet | null> }>();
 export const invalidateIgnored = (d: WorkspaceDescriptor) => ignoredCache.delete(`${d.id}|${d.rootAbsolutePath}`);
 /** Every ignored path in the workspace (ignored directories collapsed to one entry). */
@@ -37,15 +40,20 @@ export function ignoredSet(ctx: ModuleContext, d: WorkspaceDescriptor): Promise<
   const pending = (async () => {
     const r = await git(ctx, d, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], undefined, 8 << 20).catch(() => null);
     if (!r || r.code !== 0) return null;
+    const fold = workspaceOs(ctx, d) === "windows";
     const dirs: string[] = [], files = new Set<string>();
-    for (const p of r.stdout.split("\0")) if (p) (p.endsWith("/") ? dirs.push(p) : files.add(p));
-    return { dirs, files };
+    for (const raw of r.stdout.split("\0")) {
+      const p = fold ? raw.toLowerCase() : raw;
+      if (p) (p.endsWith("/") ? dirs.push(p) : files.add(p));
+    }
+    return { dirs, files, fold };
   })();
   ignoredCache.set(key, { time: Date.now(), pending });
   pending.catch(() => ignoredCache.delete(key));
   return pending;
 }
 export function isIgnored(set: IgnoredSet | null, path: string): boolean {
+  if (set?.fold) path = path.toLowerCase();
   if (path === ".git" || path.startsWith(".git/") || path.includes("/.git/") || path.endsWith("/.git")) return true;
   if (!set) return false;
   return set.files.has(path) || set.dirs.some(dir => path === dir.slice(0, -1) || path.startsWith(dir));
@@ -58,9 +66,19 @@ export async function grepFiles(ctx: ModuleContext, d: WorkspaceDescriptor, quer
   const limit = 3 << 20;
   let r = await git(ctx, d, ["grep", "-z", "-n", "-I", "-i", "-F", "--no-color", "--untracked", ...(includeIgnored ? ["--no-exclude-standard"] : []), "-e", query], undefined, limit, 60000).catch(() => null);
   let viaGit = true;
+  let engine = "git grep";
   if (!r || r.code === 128 || (r.code !== 0 && r.code !== 1)) {
     viaGit = false;
-    r = await run(ctx, d, "grep", ["-r", "-n", "-I", "-i", "-F", "--null", "--exclude-dir=.git", "-e", query, "--", "."], undefined, limit, 60000);
+    if (workspaceOs(ctx, d) === "windows") {
+      // ripgrep when installed (same `path\0line:text` output as grep --null), else the walk below.
+      r = await run(ctx, d, "rg", ["-n", "-i", "-F", "--null", "--no-heading", "--color", "never", "--hidden", "-g", "!.git",
+        ...(includeIgnored ? ["--no-ignore"] : []), "-e", query, "--", "."], undefined, limit, 60000).catch(() => null);
+      if (!r || (r.code !== 0 && r.code !== 1)) return walkGrep(ctx, d, query, maxMatches);
+      engine = "ripgrep";
+    } else {
+      r = await run(ctx, d, "grep", ["-r", "-n", "-I", "-i", "-F", "--null", "--exclude-dir=.git", "-e", query, "--", "."], undefined, limit, 60000);
+      engine = "grep";
+    }
     if (r.code !== 0 && r.code !== 1) throw new Error(`Search failed: ${(r.stderr || r.stdout).trim().slice(0, 300) || `exit ${r.code}`}`);
   }
   const files = new Map<string, GrepFile>();
@@ -82,5 +100,37 @@ export async function grepFiles(ctx: ModuleContext, d: WorkspaceDescriptor, quer
     f.matches.push({ line, text: text.trim().slice(0, 240) });
     count++;
   }
-  return { files: [...files.values()], matchCount: count, fileCount: files.size, truncated, engine: viaGit ? "git grep" : "grep" };
+  return { files: [...files.values()], matchCount: count, fileCount: files.size, truncated, engine };
+}
+
+const WALK_FILES = 20000, WALK_FILE_BYTES = 1 << 20, WALK_SKIP = new Set([".git", "node_modules", ".DS_Store"]);
+/** Case-insensitive literal search through scoped filesystem reads: for machines with neither Git
+ *  (outside a repository) nor a grep program. Bounded in files and bytes; binary files are skipped. */
+export async function walkGrep(ctx: ModuleContext, d: WorkspaceDescriptor, query: string, maxMatches = 500) {
+  return withWorkspace(ctx, d, async () => {
+    const grant = (await workspaceGrant(ctx, d, "fs")).grant;
+    const needle = query.toLowerCase();
+    const files: GrepFile[] = [];
+    const dirs = ["."];
+    let count = 0, seen = 0, truncated = false;
+    walk: for (let i = 0; i < dirs.length; i++) {
+      const entries = await ctx.host.fs.list(grant, dirs[i]).then(r => r.entries, () => []);
+      for (const entry of entries) {
+        if (WALK_SKIP.has(entry.name) || entry.symlink) continue;
+        const path = dirs[i] === "." ? entry.name : `${dirs[i]}/${entry.name}`;
+        if (entry.kind === "dir") { dirs.push(path); continue; }
+        if (entry.kind !== "file" || (entry.size ?? 0) > WALK_FILE_BYTES) continue;
+        if (++seen > WALK_FILES) { truncated = true; break walk; }
+        const read = await ctx.host.fs.read(grant, path, WALK_FILE_BYTES).catch(() => null);
+        if (!read || read.binary || read.text === undefined) continue;
+        const matches: GrepMatch[] = [];
+        read.text.split(/\r?\n/).forEach((text, n) => {
+          if (count < maxMatches && text.toLowerCase().includes(needle)) { matches.push({ line: n + 1, text: text.trim().slice(0, 240) }); count++; }
+        });
+        if (matches.length) files.push({ relativePath: path, matches });
+        if (count >= maxMatches) { truncated = true; break walk; }
+      }
+    }
+    return { files, matchCount: count, fileCount: files.length, truncated, engine: "files" };
+  });
 }

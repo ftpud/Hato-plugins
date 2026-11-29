@@ -1,7 +1,10 @@
 // git-tasks: Git task = its own branch + real linked `git worktree`, created ON the project's
 // machine (local or remote via SSH), outside the original checkout. Commands use argv locally and
 // the kernel's audited POSIX quoting adapter remotely — never interpolated shell strings.
+// Windows paths compare case-insensitively and slash-agnostically (`samePath`).
 import type { AppModule, ModuleContext, RunResult } from "@hato/sdk/types";
+import { gitPlatformArgs, gitStartError } from "@hato/sdk/git";
+import { samePath, slashPath, workspaceOs } from "@hato/sdk/platform";
 import { errMsg, shortId, sshProfileSpec, targetFor, workspaceGrant, type WorkspaceDescriptor } from "@hato/sdk/runtime";
 import { exportMcpTools } from "@hato/sdk/mcp";
 import { taskTools } from "./tools";
@@ -13,10 +16,11 @@ function slugify(name: string) {
 
 async function git(ctx: ModuleContext, desc: WorkspaceDescriptor, args: string[], timeoutMs = 60000): Promise<RunResult> {
   const g = await workspaceGrant(ctx, desc, "process");
+  const os = workspaceOs(ctx, desc);
   return ctx.host.process.run(g.grant, {
     target: await targetFor(ctx, desc),
-    executable: "git", args, cwd: desc.rootAbsolutePath, loginShell: desc.location !== "local",
-  }, { timeoutMs });
+    executable: "git", args: [...gitPlatformArgs(os), ...args], cwd: desc.rootAbsolutePath, loginShell: desc.location !== "local",
+  }, { timeoutMs }).catch(e => { throw gitStartError(e, os); });
 }
 
 function must(r: RunResult, what: string) {
@@ -61,9 +65,10 @@ async function reconcile(ctx: ModuleContext, projectId: string) {
   const out = await git(ctx, proj.desc, ["-C", proj.desc.rootAbsolutePath, "worktree", "list", "--porcelain"]);
   if (out.code !== 0) return { error: out.stderr.trim(), tasks };
   const wts = parsePorcelain(out.stdout);
+  const os = workspaceOs(ctx, proj.desc);
   const changed: any[] = [];
   for (const t of tasks) {
-    const wt = wts.find((w) => w.worktree === t.worktreePath);
+    const wt = wts.find((w) => samePath(w.worktree, t.worktreePath, os));
     const status = !wt ? "missing" : wt.prunable ? "prunable" : wt.branch !== t.branch ? "branch-mismatch" : "ready";
     if (status !== t.status) {
       await ctx.modules.call("persistence", "tasks.setStatus", { id: t.id, status });
@@ -123,7 +128,7 @@ async function mergeTask(ctx: ModuleContext, a: { taskId: string; target?: strin
 async function removeTask(ctx: ModuleContext, a: { taskId: string; force?: boolean; deleteBranch?: false | "merged" | "force" }) {
   const { task, proj, desc, root } = await taskContext(ctx, a.taskId);
   const list = parsePorcelain(must(await git(ctx, desc, ["-C", root, "worktree", "list", "--porcelain"]), "git worktree list"));
-  const wt = list.find(w => w.worktree === task.worktreePath);
+  const wt = list.find(w => samePath(w.worktree, task.worktreePath, workspaceOs(ctx, desc)));
   if (wt && !wt.prunable) {
     const pending = await porcelain(ctx, desc, task.worktreePath);
     if (pending.length && !a.force) throw new Error(`Task ${task.name} has ${pending.length} uncommitted change(s). Commit them, or delete with force to discard them.`);
@@ -182,9 +187,10 @@ const mod: AppModule = {
       const proj = await ctx.modules.call("projects", "get", { projectId: a.projectId });
       const desc: WorkspaceDescriptor = proj.desc;
       const root = desc.location === "cloud" ? (await workspaceGrant(ctx, desc, "process")).root : desc.rootAbsolutePath;
+      const os = workspaceOs(ctx, desc);
       const top = await git(ctx, desc, ["-C", root, "rev-parse", "--show-toplevel"]);
       if (top.code !== 0) throw new Error("project root is not a Git working tree");
-      if (top.stdout.trim() !== root) throw new Error(`project root must be the repository top level (${top.stdout.trim()})`);
+      if (!samePath(top.stdout.trim(), root, os)) throw new Error(`project root must be the repository top level (${top.stdout.trim()})`);
       const head = await git(ctx, desc, ["-C", root, "rev-parse", "--verify", "-q", "HEAD"]);
       if (head.code !== 0) throw new Error("repository has no commits yet; commit once before creating tasks");
       // 2. Stable id + branch: a custom name (new, existing local, or one remote-tracking branch) or a generated task/<slug>-<id>.
@@ -201,9 +207,10 @@ const mod: AppModule = {
       const remotes = remoteRef ? [remoteRef] : local ? [] : must(await git(ctx, desc, ["-C", root, "for-each-ref", "--format=%(refname)", `refs/remotes/*/${branch}`]), "git for-each-ref").split("\n").filter(Boolean);
       if (remotes.length > 1) throw new Error(`branch ${branch} exists on several remotes (${remotes.map((r) => r.replace(/^refs\/remotes\//, "")).join(", ")}); create a local branch first`);
       // 3. Worktree outside the original checkout, on the same machine.
-      const base = desc.location === "local" ? `${ctx.host.env.info().sharedDir}/worktrees` : `${await remoteStateDir(ctx, desc)}/worktrees`;
+      const base = desc.location === "local" ? `${slashPath(ctx.host.env.info().sharedDir)}/worktrees` : `${await remoteStateDir(ctx, desc)}/worktrees`;
       const wtPath = `${base}/${proj.id}/${taskId}`;
-      if (wtPath.startsWith(root + "/")) throw new Error("refusing to place worktree inside the checkout");
+      const inside = (p: string, dir: string) => os === "windows" ? slashPath(p).toLowerCase().startsWith(slashPath(dir).replace(/\/+$/, "").toLowerCase() + "/") : p.startsWith(dir + "/");
+      if (inside(wtPath, root)) throw new Error("refusing to place worktree inside the checkout");
       const dirty = await mod.methods!.dirtyCheck(ctx, { projectId: proj.id }, { caller: "git-tasks" });
       // 4. Existing local branch: worktree add <path> <branch> (git refuses one checked out elsewhere).
       //    Remote-only branch: --track -b <branch> <path> <remote ref>. Otherwise a new branch from HEAD.

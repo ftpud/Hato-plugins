@@ -10,6 +10,7 @@ const MAX_FILE = 200_000, MAX_BASELINE = 32_000_000, MAX_FILES = 10000;
 const PREFS = "changes.capture";
 const historyKey = (id: string) => "changes.history." + id;
 type Owner = NonNullable<CapturedChange["owner"]>;
+const lf = (text: string | undefined) => text === undefined ? null : text.replace(/\r\n/g, "\n");
 
 /** Selected-project capture. Git enumerates repository paths, including untracked files.
  * No repository metadata is written. Non-Git projects use scoped filesystem enumeration. */
@@ -204,7 +205,8 @@ export class ChangeCapture {
       const diffs: ChatDiff[] = [];
       if (this.ready) for (const path of new Set([...this.baseline.keys(), ...next.keys()])) {
         if (excluded.has(path)) continue;
-        const before = this.baseline.get(path)?.text ?? null, after = next.get(path)?.text ?? null;
+        // Compared without line endings: a CRLF/LF conversion alone is not shown as every line changed.
+        const before = lf(this.baseline.get(path)?.text), after = lf(next.get(path)?.text);
         if (before === after) continue;
         diffs.push({ path: workspace.rootAbsolutePath.replace(/\/$/, "") + "/" + path,
           ...diffHunks(before, after, Number.MAX_SAFE_INTEGER), ...(before === null ? { newFile: true } : {}), ...(after === null ? { deletedFile: true } : {}) });

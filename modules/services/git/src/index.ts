@@ -11,7 +11,8 @@ import { listBranches, checkoutBranch, createBranch, renameBranch, deleteBranch,
 import { gitOperations } from "./operations";
 import { fileHistory } from "./file-history";
 import { blame } from "./blame";
-import { taskDiffTab } from "@hato/sdk/git";
+import { gitPlatformArgs, gitStartError, taskDiffTab } from "@hato/sdk/git";
+import { workspaceOs } from "@hato/sdk/platform";
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MAX_PATCH_BYTES = 4 * 1024 * 1024;
@@ -24,11 +25,12 @@ async function desc(ctx: ModuleContext, workspaceId: string): Promise<WorkspaceD
 async function git(ctx: ModuleContext, d: WorkspaceDescriptor, args: string[], limitBytes = MAX_PATCH_BYTES, stdin?: string): Promise<RunResult> {
   return withWorkspace(ctx, d, async () => {
     const g = await workspaceGrant(ctx, d, "process");
+    const os = workspaceOs(ctx, d);
     return ctx.host.process.run(g.grant, {
       target: await targetFor(ctx, d), executable: "git",
-      args: [...(args[0] === "stash" ? [] : ["--literal-pathspecs"]), "--no-optional-locks", "-c", "core.quotepath=false", "-c", "color.ui=false", ...args],
+      args: [...(args[0] === "stash" ? [] : ["--literal-pathspecs"]), "--no-optional-locks", ...gitPlatformArgs(os), "-c", "core.quotepath=false", "-c", "color.ui=false", ...args],
       cwd: d.rootAbsolutePath, loginShell: d.location !== "local",
-    }, { timeoutMs: 30000, limitBytes, ...(stdin !== undefined ? { stdin } : {}) });
+    }, { timeoutMs: 30000, limitBytes, ...(stdin !== undefined ? { stdin } : {}) }).catch(e => { throw gitStartError(e, os); });
   });
 }
 

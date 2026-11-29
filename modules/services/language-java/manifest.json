@@ -95,6 +95,11 @@
             "vscode.java.updateDebugSettings"
           ],
           "installHint": "Install Eclipse JDTLS and a supported JDK on the workspace machine; put jdtls on PATH or set its full path here.",
+          "installHints": {
+            "windows": "Press Install missing dependencies, or install a JDK 21 or newer (winget install EclipseAdoptium.Temurin.21.JDK) and Eclipse JDTLS, then set the full path to jdtls (or a .cmd wrapper) here.",
+            "macos": "Press Install missing dependencies, or install a JDK 21 or newer and JDTLS (brew install jdtls); put jdtls on PATH or set its full path here.",
+            "linux": "Press Install missing dependencies, or install a JDK 21 or newer and Eclipse JDTLS from your package manager or download.eclipse.org/jdtls; put jdtls on PATH or set its full path here."
+          },
           "dependencySetup": {
             "kind": "jdtls",
             "version": "1.63.0",
