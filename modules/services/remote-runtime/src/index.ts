@@ -1,12 +1,13 @@
 // remote-runtime: policy for the workspace machine's daemon. The kernel only installs/starts the
 // daemon and moves requests; this module decides when to start it, which plugins run there
-// (manifest `runsOn: "workspace"`, pushed automatically when enabled), and exposes status and
-// controls to UI plugins. Changes here hot reload like any module.
+// (workspace services and workflow-block plugins, pushed automatically when enabled), and exposes
+// status and controls to UI plugins. Changes here hot reload like any module.
 import type { AppModule, DaemonPolicy, DaemonPolicyStatus, DaemonTarget, ModuleContext, PluginInfo } from "@hato/sdk/types";
 import { daemonTargetFor, errMsg, sshFromProfile, sshProfileSpec, type WorkspaceDescriptor } from "@hato/sdk/runtime";
 import { syncScope } from "@hato/sdk/scoped-settings";
 import { exportSettings } from "@hato/sdk/settings";
 import { PLATFORM_LABELS, pluginSupport, workspaceOs } from "@hato/sdk/platform";
+import { isWorkflowBlockPlugin } from "@hato/sdk/plugins";
 import { NO_DAEMON_LIMITS, POLICY_KEY, effectivePolicy, expiredTerminals, normalizePolicy, pluginAllowed, pushBlocked, type MachinePolicy } from "./policy";
 
 let autoStart = true;
@@ -57,10 +58,12 @@ async function resolve(ctx: ModuleContext, workspaceId: string): Promise<{ d: Wo
   return { d, target };
 }
 
-/** Locally enabled service plugins meant for the workspace machine (before the machine policy). */
+/** Locally enabled service plugins meant for the workspace machine (before the machine policy).
+ * Workflow-block plugins join this set even with `runsOn: "either"`: their blocks execute in the
+ * workspace daemon, not in the desktop renderer. */
 async function enabledWorkspacePlugins(ctx: ModuleContext): Promise<PluginInfo[]> {
   const { plugins } = await ctx.host.plugins.list();
-  return plugins.filter((p) => p.enabled && p.kind === "service" && p.runsOn === "workspace");
+  return plugins.filter((p) => p.enabled && p.kind === "service" && (p.runsOn === "workspace" || isWorkflowBlockPlugin(p)));
 }
 
 /** Workspace plugins to run on the machine: minus those that declare its OS unsupported (its
@@ -157,7 +160,7 @@ const mod: AppModule = {
       { key: "autoStart", label: "Start the Hato daemon when an SSH workspace is selected", type: "toggle", value: autoStart,
         description: "Installs a small copy of Hato on the server (in ~/.hato) so terminals and plugins keep running while you are offline." },
       { key: "autoPush", label: "Run workspace plugins on the server", type: "toggle", value: autoPush,
-        description: "Enabled plugins whose manifest says runsOn: \"workspace\" are copied to the server's daemon with the permissions you approved." },
+        description: "Enabled workspace services and workflow-block plugins are copied to the server's daemon with the permissions you approved." },
     ] }], async (_s, key, value) => {
       if ((key !== "autoStart" && key !== "autoPush") || typeof value !== "boolean") throw new Error("Invalid preference");
       const next = { autoStart: key === "autoStart" ? value : autoStart, autoPush: key === "autoPush" ? value : autoPush };

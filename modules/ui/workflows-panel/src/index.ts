@@ -16,6 +16,7 @@ import { definitionOf, library } from "./library";
 
 let animationTimer: ReturnType<typeof setInterval> | null = null;
 let timer: ReturnType<typeof setInterval> | null = null, tick = 0, polling = false;
+let catalogTimer: ReturnType<typeof setTimeout> | null = null;
 
 // ---------------------------------------------------------------- loading
 
@@ -68,6 +69,21 @@ async function setup(ctx: ModuleContext) {
   } catch (e) { if (mine === S.epoch) S.error = errMsg(e); }
   ctx.ui.invalidate();
 }
+/** Refresh only the block/provider catalog, keeping the open draft and run state intact. */
+async function refreshCatalog(ctx: ModuleContext) {
+  const c = await call(ctx, "catalog");
+  S.catalog = c; useCatalogBlocks(c);
+  if (S.draft) S.issues = validateWorkflow(S.draft, availableFor(c));
+  ctx.ui.invalidate();
+}
+function scheduleCatalogRefresh(ctx: ModuleContext) {
+  if (catalogTimer) clearTimeout(catalogTimer);
+  catalogTimer = setTimeout(() => {
+    catalogTimer = null;
+    if (!S.ws || (!S.visible && !S.designerOpen)) return;
+    void refreshCatalog(ctx).catch(e => { S.error = errMsg(e); ctx.ui.invalidate(); });
+  }, 50);
+}
 async function refreshList(ctx: ModuleContext) {
   const mine = S.epoch, list = await call(ctx, "list");
   if (mine !== S.epoch) return;
@@ -116,10 +132,9 @@ async function act(ctx: ModuleContext, fn: () => Promise<void>) {
 }
 async function openDesigner(ctx: ModuleContext, wf: string) {
   const mine = S.epoch;
-  // Providers and MCP servers change outside the panel; offer the current ones in the designer.
-  const catalog = await call(ctx, "catalog").catch(() => null);
+  // Providers, MCP servers and plugin blocks change outside the panel; offer the current ones in the designer.
+  await refreshCatalog(ctx).catch(() => null);
   if (mine !== S.epoch) return;
-  if (catalog) { S.catalog = catalog; useCatalogBlocks(catalog); if (S.draft) S.issues = validateWorkflow(S.draft, availableFor(catalog)); }
   if (S.selectedId !== wf || !S.draft) await openDraft(ctx, wf); S.designerOpen = true; schedule(ctx); await refreshDetails(ctx);
 }
 async function createAndDesign(ctx: ModuleContext) {
@@ -183,6 +198,10 @@ const mod: AppModule = {
       S.designerOpen = false; void setup(ctx).then(() => revealPending(ctx)); schedule(ctx);
     });
     ctx.state.watch("workspace-layout.panels", (panels: any) => { const was = S.visible; S.visible = !!panels?.workflows; publishRail(ctx); schedule(ctx); if (S.visible && !was && !S.catalog) void setup(ctx); });
+    // Plugin installs/enables and daemon pushes can change the Add block palette while the
+    // designer is open. Refresh the catalog without discarding the current draft.
+    ctx.events.on("kernel.modules.changed", () => { if (S.visible || S.designerOpen) scheduleCatalogRefresh(ctx); });
+    ctx.events.on("remote-runtime.changed", (e: any) => { if ((!e?.machineId || e.machineId === S.ws?.machineId) && (S.visible || S.designerOpen)) scheduleCatalogRefresh(ctx); });
     ctx.events.on("workflows.changed", (e: any) => {
       if (e?.workspaceId !== S.ws?.id) return;
       void (async () => {
@@ -231,7 +250,7 @@ const mod: AppModule = {
     schedule(ctx);
     await setup(ctx);
   },
-  deactivate() { S.epoch++; if (animationTimer) clearInterval(animationTimer); animationTimer = null; clearTransfers(); if (timer) clearInterval(timer); timer = null; },
+  deactivate() { S.epoch++; if (animationTimer) clearInterval(animationTimer); animationTimer = null; clearTransfers(); if (timer) clearInterval(timer); timer = null; if (catalogTimer) clearTimeout(catalogTimer); catalogTimer = null; },
   snapshot,
   render(): UiNode {
     const inline = S.designerInline && S.designerOpen;

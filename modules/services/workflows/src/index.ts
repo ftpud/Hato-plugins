@@ -6,6 +6,7 @@ import type { AppModule, ModuleContext, DaemonTarget } from "@hato/sdk/types";
 import { isLibraryRef } from "@hato/sdk/library";
 import { daemonTargetFor, errMsg, type WorkspaceDescriptor } from "@hato/sdk/runtime";
 import { exportMcpTools } from "@hato/sdk/mcp";
+import { isWorkflowBlockPlugin } from "@hato/sdk/plugins";
 import { INTERNAL_MCP_SERVERS, WORKFLOW_REFERENCE, WORKFLOW_RUNNER_VERSION, capabilityMcpServer, cloudRunView, edgeType, isAgentBlock, isInternalMcp, normalizeDefinition, validateWorkflow, type WorkflowBlockContribution, type WorkflowRunEnv, type WorkflowRun } from "@hato/sdk/workflows";
 import { advertisedChoices, providerChoiceKey } from "@hato/sdk/workflow-provider-options";
 import { agentActivity } from "@hato/sdk/persistent-agents";
@@ -53,6 +54,12 @@ async function daemon(ctx: ModuleContext, d: WorkspaceDescriptor) {
       if (!push) {
         health = await ctx.host.daemon.request(target, "modules.call", { target: "workflow-runner", method: "health", args: {}, timeoutMs: 15000 }).catch(() => null);
         push = !health || (health.version !== WORKFLOW_RUNNER_VERSION && !health.active && !health.apps);
+        // A version bump is the primary upgrade signal. Probe the plugin-block capability too so
+        // an older daemon built with the same version cannot silently produce an empty palette.
+        if (!push && health?.version === WORKFLOW_RUNNER_VERSION && !health.active && !health.apps) {
+          try { await ctx.host.daemon.request(target, "modules.call", { target: "workflow-runner", method: "blockTypes", args: {}, timeoutMs: 15000 }); }
+          catch (e) { if (/no method|unknown method|not a function/i.test(errMsg(e))) push = true; }
+        }
       }
       if (push && agentUpgradePending && health) push = false;
       if (push && agentUpgradePending) throw new Error("The workflow runtime update is waiting for the workspace's agents to disconnect.");
@@ -61,6 +68,7 @@ async function daemon(ctx: ModuleContext, d: WorkspaceDescriptor) {
         if (!pushed.active) throw new Error(pushed.error || "The workflow runtime did not activate on the daemon");
       }
       if (push || health?.workflowTurnBoundaries) await pushPreferences(ctx, target);
+      await syncLocalWorkflowBlockPlugins(ctx, target, plugins);
       return { target, bin: info.bin, dir: info.dir };
     })();
     prepared.set(d.machineId, pending);
@@ -69,6 +77,26 @@ async function daemon(ctx: ModuleContext, d: WorkspaceDescriptor) {
     void failed.catch(() => setTimeout(() => { if (prepared.get(d.machineId) === failed) prepared.delete(d.machineId); }, PREPARE_RETRY_MS));
   }
   return pending;
+}
+/** Workflow-block plugins are daemon-side even when their manifest says `runsOn: "either"`.
+ * Local workspaces share this desktop's approved artifacts, so mirror enabled block plugins into
+ * the local daemon. Remote workspaces follow the remote runtime's policy-controlled push flow. */
+export async function syncLocalWorkflowBlockPlugins(ctx: ModuleContext, target: DaemonTarget, remotePlugins: any[]) {
+  if (target.kind !== "local") return;
+  const local = (await ctx.host.plugins.list()).plugins;
+  const byId = new Map(local.map(p => [p.id, p]));
+  for (const p of local.filter(isWorkflowBlockPlugin)) {
+    try {
+      const pushed = await ctx.host.daemon.request(target, "plugins.push", { id: p.id });
+      if (!pushed.active) ctx.log.warn("workflow block plugin", `${p.id}: ${pushed.error || "did not activate on the daemon"}`);
+    } catch (e) { ctx.log.warn("workflow block plugin", `${p.id}: ${errMsg(e)}`); }
+  }
+  // Disabling a block plugin on the desktop must not leave it callable on the local daemon.
+  for (const p of remotePlugins) {
+    if (!Array.isArray(p.contributes?.workflowBlocks) || !p.contributes.workflowBlocks.length || !p.enabled) continue;
+    const installed = byId.get(p.id);
+    if (installed && !installed.enabled) await ctx.host.daemon.request(target, "plugins.disable", { id: p.id }).catch(e => ctx.log.warn("workflow block plugin", `${p.id}: ${errMsg(e)}`));
+  }
 }
 /** Whether a failed daemon call means the daemon or the runtime plugin is gone (prepare again),
  *  as opposed to the runtime rejecting the request (keep the preparation). The panel polls every
@@ -216,6 +244,9 @@ const mod: AppModule = {
   id: "workflows", moduleApiVersion: 1,
   async activate(ctx) {
     trackAutonomousClaudeTurns = (await ctx.modules.call("persistence", "settings.get", { key: autonomousTurnsSetting })) !== false;
+    // Installs/enables and hot swaps can change the daemon's block catalog. Do not keep a prepared
+    // daemon or a five-second catalog snapshot across those changes.
+    ctx.events.on("kernel.modules.changed", () => { prepared.clear(); blockTypesCache.clear(); });
     exportSettings(ctx, () => [{ key: "workflows", title: "Workflows", group: "AI",
       fields: [{ type: "toggle", key: "trackAutonomousClaudeTurns", label: "Track autonomous Claude turns in workflows",
         description: "Track Claude wakeups as workflow activity. Turn off to keep full read and search tool cards. Applies from the next workflow prompt.",

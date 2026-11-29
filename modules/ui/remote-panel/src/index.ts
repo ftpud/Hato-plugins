@@ -344,7 +344,7 @@ const mod: AppModule = {
     const remote: any[] = status.plugins || [];
     const candidates: string[] = status.candidates || [];
     kids.push({ type: "label", key: "h-plg", text: "Plugins on the server", weight: "semibold", size: "sm" });
-    if (!remote.length && !candidates.length) kids.push({ type: "label", key: "no-plg", text: "None. Plugins with runsOn: \"workspace\" are sent here when enabled.", size: "xs", color: "muted", wrap: true });
+    if (!remote.length && !candidates.length) kids.push({ type: "label", key: "no-plg", text: "None. Workspace services and workflow-block plugins are sent here when enabled.", size: "xs", color: "muted", wrap: true });
     const policy = status.policy, allowed = pluginAllowed;
     const canSend = (id: string) => !readOnly() && allowed(id);
     const blockedRunning = remote.filter((p) => p.enabled && !allowed(p.id));
