@@ -11,7 +11,10 @@
   ],
   "capabilities": [
     "process.scope",
-    "ssh.connect"
+    "ssh.connect",
+    "fs.scope",
+    "net.fetch",
+    "remote.daemon"
   ],
   "runsOn": "ui",
   "provides": [

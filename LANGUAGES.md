@@ -27,12 +27,15 @@ The buttons show progress and are disabled while their operation runs; failures 
   selects the correct JDK even when the GUI/login shell has an older `JAVA_HOME`.
 - JS/TS installs `typescript-language-server` and TypeScript into a private npm prefix. It reuses
   suitable Node.js/npm, or downloads a checksummed Node.js 24 distribution when needed.
-- Files go under `~/.local/share/hato/language-tools` on the target machine. No sudo, system package
+- Files go under `~/.local/share/hato/language-tools` (Windows: `%LOCALAPPDATA%Hatolanguage-tools`) on the target machine. No sudo, system package
   changes, global npm installs, or shell profile edits are needed. SSH uses the same existing
   connection and target-scoped process API as navigation.
 
-Python 3.8+ must already be installed on the target. Automatic installation supports macOS and
-glibc Linux on x64/arm64; configure tools manually on other platforms. Downloads occur only after
+No Python is needed: a shell probe finds runtimes, and archives are downloaded, SHA-256 verified
+and extracted on the target by the host (`fs.installArchive`; over SSH, the Hato daemon binary).
+Installing asks once for write access to the tools folder. JDTLS starts as
+`java -jar …equinox.launcher_*.jar -configuration config_<os>`. Automatic installation supports
+Windows on x64, and macOS and glibc Linux on x64/arm64; configure tools manually on other platforms. Downloads occur only after
 pressing Install, not when enabling the marketplace package. Interrupted installs can be retried.
 The test-only `HATO_LANGUAGE_TOOLS_HOME` environment override isolates installer fixtures.
 

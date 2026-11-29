@@ -2,13 +2,8 @@ import type { ModuleContext, SettingField } from "@hato/sdk/types";
 import { errMsg, targetFor, workspaceGrant, type WorkspaceDescriptor } from "@hato/sdk/runtime";
 import type { LanguageServerSpec } from "@hato/sdk/languages";
 import { get as scopedGet, set as scopedSet } from "@hato/sdk/scoped-settings";
-import { DEPENDENCY_SCRIPT } from "./dependency-script";
-import { pythonCandidates, workspaceOs } from "@hato/sdk/platform";
-
-interface DependencyResult {
-  ready: boolean; executable: string | null; supported: boolean; directory: string;
-  components: { label: string; found: boolean; version?: string; path?: string }[];
-}
+import { checkDependencies, installDependencies, POSIX_PROBE, WINDOWS_PROBE, type DependencyRequest, type DependencyResult, type InstallerIo } from "./dependency-installer";
+import { prepareLaunch, pwshScript, windowsPowerShell, workspaceOs } from "@hato/sdk/platform";
 interface Status { busy: boolean; message: string; ready?: boolean; supported?: boolean }
 export class LanguageDependencies {
   private statuses = new Map<string, Status>();
@@ -29,7 +24,7 @@ export class LanguageDependencies {
         description: status?.message || (workspace ? `Check the language server and runtimes on ${target}.` : "Select a workspace to check its dependencies.") },
       { type: "action", key: "installDependencies", label: "Dependency installation", buttonLabel: "Install missing dependencies",
         disabled: disabled || status?.ready === true || status?.supported === false,
-        description: `Install missing tools for your user on ${target}, configure this workspace, then check again. Downloads go under ${workspace && workspaceOs(this.ctx, workspace) === "windows" ? "%LOCALAPPDATA%\\Hato\\language-tools" : "~/.local/share/hato/language-tools"}; no administrator access is needed. Requires Python 3.8+; automatic runtime downloads support macOS and glibc Linux (x64/arm64).` },
+        description: `Install missing tools for your user on ${target}, configure this workspace, then check again. Downloads go under ${workspace && workspaceOs(this.ctx, workspace) === "windows" ? "%LOCALAPPDATA%\\Hato\\language-tools" : "~/.local/share/hato/language-tools"}; no administrator access is needed. Automatic runtime downloads support Windows (x64), macOS and glibc Linux (x64/arm64).` },
     ];
   }
   async action(serverId: string, key: string, workspaceId?: string): Promise<DependencyResult> {
@@ -61,31 +56,48 @@ export class LanguageDependencies {
       throw error;
     } finally { this.publish(); }
   }
-  private async run(workspace: WorkspaceDescriptor, request: object, install: boolean): Promise<DependencyResult> {
-    const scope = await workspaceGrant(this.ctx, workspace, "process");
-    const target = await targetFor(this.ctx, workspace);
-    let diagnostic = "";
-    for (const python of pythonCandidates(workspaceOs(this.ctx, workspace))) {
-      let result;
-      try {
-        result = await this.ctx.host.process.run(scope.grant, { target, executable: python.executable,
-          args: [...python.args, "-c", DEPENDENCY_SCRIPT, JSON.stringify(request)], cwd: workspace.rootAbsolutePath, loginShell: workspace.location !== "local" },
-          { timeoutMs: install ? 15 * 60 * 1000 : 60000, limitBytes: 65536 });
-      } catch (error) {
-        if (["ENOENT", "ENOTFOUND", "ENOEXEC"].includes((error as any)?.code)) { diagnostic = errMsg(error); continue; }
-        throw error;
-      }
-      const line = result.stdout.split(/\r?\n/).filter(line => line.startsWith("__HATO_DEPENDENCIES__=")).pop();
-      if (!line) {
-        diagnostic = (result.stderr || result.stdout).trim().slice(-800);
-        if (result.code === 127 || result.code === 9009 || /SyntaxError|not found|not recognized/i.test(diagnostic)) continue;
-        throw new Error(`Dependency helper failed (${result.code}): ${diagnostic}`);
-      }
-      const parsed = JSON.parse(line.slice("__HATO_DEPENDENCIES__=".length));
-      if (parsed.error) throw new Error(String(parsed.error));
-      if (result.code !== 0 || typeof parsed.ready !== "boolean" || !Array.isArray(parsed.components)) throw new Error("Invalid dependency check result");
-      return parsed;
-    }
-    throw new Error(`Python 3.8+ is required on ${workspace.machineId} to check/install dependencies. ${diagnostic}`);
+  private async run(workspace: WorkspaceDescriptor, request: DependencyRequest, install: boolean): Promise<DependencyResult> {
+    const io = await this.io(workspace);
+    return install ? installDependencies(io, request, workspace.machineId) : checkDependencies(io, request);
+  }
+  private async io(workspace: WorkspaceDescriptor): Promise<InstallerIo> {
+    const ctx = this.ctx, os = workspaceOs(ctx, workspace), local = workspace.location === "local";
+    const scope = await workspaceGrant(ctx, workspace, "process");
+    const target = await targetFor(ctx, workspace);
+    const cwd = workspace.rootAbsolutePath, loginShell = !local;
+    const run = async (executable: string, args: string[], opts: { env?: Record<string, string>; timeoutMs?: number } = {}) => {
+      // npm on Windows is a .cmd shim: start it as node <npm-cli.js> with the registry PATH.
+      const launch = local ? await prepareLaunch(ctx, scope.grant, os, { executable, args, cwd, env: opts.env }) : { executable, args, cwd, env: opts.env };
+      return ctx.host.process.run(scope.grant, { target, ...launch, loginShell }, { timeoutMs: opts.timeoutMs ?? 60000, limitBytes: 1 << 20 });
+    };
+    return {
+      os,
+      run: async (executable, args, opts) => {
+        try { return await run(executable, args, opts); }
+        catch (error) { if (["ENOENT", "ENOTFOUND", "ENOEXEC"].includes((error as any)?.code)) return null; throw error; }
+      },
+      probe: env => os === "windows"
+        ? run(local ? windowsPowerShell(ctx) : "powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", pwshScript(WINDOWS_PROBE)], { env, timeoutMs: 60000 })
+        : run("/bin/sh", ["-c", POSIX_PROBE], { env, timeoutMs: 60000 }),
+      fetchText: async url => {
+        const r = await ctx.host.net.fetch({ url, timeoutMs: 30000, maxBytes: 4 << 20 });
+        if (r.status !== 200) throw new Error(`Download metadata request failed (HTTP ${r.status}): ${url}`);
+        return r.body;
+      },
+      tools: async root => {
+        const grant = (await ctx.host.capabilities.request({ kind: "fs", root, target, write: true,
+          purpose: "Install language server dependencies (SHA-256 verified downloads) for your user" })).grant;
+        return {
+          install: async (path, a) => { await ctx.host.fs.installArchive(grant, path, { url: a.url, sha256: a.sha256, flatten: a.flatten }); },
+          list: async path => {
+            try { return (await ctx.host.fs.list(grant, path)).entries.map(e => e.name); }
+            catch (error) { if (["ENOENT", "ENOTDIR"].includes((error as any)?.code) || /no such|not found|cannot find/i.test(errMsg(error))) return null; throw error; }
+          },
+          mkdir: async path => { await ctx.host.fs.mkdir(grant, path); },
+          write: async (path, text, mode) => { await ctx.host.fs.writeAtomic(grant, path, text, { mode, reason: "language server launcher" }); },
+          release: () => ctx.host.capabilities.release(grant),
+        };
+      },
+    };
   }
 }
