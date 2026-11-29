@@ -9,7 +9,7 @@
       "type": "System",
       "core": true,
       "author": "Hato contributors",
-      "version": "0.1.73",
+      "version": "0.1.74",
       "coreVersion": "^0.1.0",
       "description": "Hato essentials services and panels.",
       "dependencies": {},
@@ -32,100 +32,100 @@
       "artifacts": [
         {
           "id": "persistence",
-          "manifest": "packages/foundation/0.1.73/persistence/manifest.json",
-          "bundle": "packages/foundation/0.1.73/persistence/dist/persistence.mjs",
-          "manifestSha256": "758c40d4ff6d345a1ba2418bc63163fc30f307130e64a47f2257221127c5d8ce",
+          "manifest": "packages/foundation/0.1.74/persistence/manifest.json",
+          "bundle": "packages/foundation/0.1.74/persistence/dist/persistence.mjs",
+          "manifestSha256": "9cc547e3b5344c261b1ea7ef93b21adb646c5860f41f49a30cd95e88574db4f4",
           "bundleSha256": "65c8f072de4684cf3b9653713eb087b1104cb0d52f80505bd50a9eba9c574fdb"
         },
         {
           "id": "workspace",
-          "manifest": "packages/foundation/0.1.73/workspace/manifest.json",
-          "bundle": "packages/foundation/0.1.73/workspace/dist/workspace.mjs",
-          "manifestSha256": "a6b7e5f931740523c6b6f65e621ab6218d87ec40d32db6137a39e4da7462f336",
+          "manifest": "packages/foundation/0.1.74/workspace/manifest.json",
+          "bundle": "packages/foundation/0.1.74/workspace/dist/workspace.mjs",
+          "manifestSha256": "ad6acbe4d7223146d9d81753f4c758f791eb1281807567de73d6abe59a00df4a",
           "bundleSha256": "2ee50100da7baefe1c41e67847356c334cf5ff29972d8642ba8cf7b1926a73db"
         },
         {
           "id": "projects",
-          "manifest": "packages/foundation/0.1.73/projects/manifest.json",
-          "bundle": "packages/foundation/0.1.73/projects/dist/projects.mjs",
-          "manifestSha256": "2e17496010a871f50dcd850dc03a06ddd89e8554e1945f82f4c76ffedded3131",
+          "manifest": "packages/foundation/0.1.74/projects/manifest.json",
+          "bundle": "packages/foundation/0.1.74/projects/dist/projects.mjs",
+          "manifestSha256": "5293fa0b9aea28b5fcbec48b4723b84b13ab4a458a3c899efbe4d0c3f2b442c3",
           "bundleSha256": "bbbd0cf69478708230546bd1c78e6811c128618313eb0759825bfdd376f9c6f5"
         },
         {
           "id": "files",
-          "manifest": "packages/foundation/0.1.73/files/manifest.json",
-          "bundle": "packages/foundation/0.1.73/files/dist/files.mjs",
-          "manifestSha256": "b0c8fb41fc0cad7d97007ebe2876ff7b53cfb67217a723b4f3e99f178c2f71a1",
+          "manifest": "packages/foundation/0.1.74/files/manifest.json",
+          "bundle": "packages/foundation/0.1.74/files/dist/files.mjs",
+          "manifestSha256": "4aab28ef095385a57bc2bb935f9211d51515d8d031ccbe5bbc549942c4feaac4",
           "bundleSha256": "97b3b0ea79d7aa2b1f0d03b04c2984bb4eb84e8b96ac8f438c250ec193b13ac6"
         },
         {
           "id": "terminals",
-          "manifest": "packages/foundation/0.1.73/terminals/manifest.json",
-          "bundle": "packages/foundation/0.1.73/terminals/dist/terminals.mjs",
-          "manifestSha256": "67510ab7f4ef9fd151c1ecb9e6cb8c3862d1e5521244bb014663c1bfc8171667",
+          "manifest": "packages/foundation/0.1.74/terminals/manifest.json",
+          "bundle": "packages/foundation/0.1.74/terminals/dist/terminals.mjs",
+          "manifestSha256": "db5d55a047bd4825e854a85aa61a8bfa3cbc296fd40ca54c1d2efaddef46ddaf",
           "bundleSha256": "7beedec274546e27976ce1838d3f42c7fbbe93ac17886b4f5feaadda7fefc2bd"
         },
         {
           "id": "workspace-layout",
-          "manifest": "packages/foundation/0.1.73/workspace-layout/manifest.json",
-          "bundle": "packages/foundation/0.1.73/workspace-layout/dist/workspace-layout.mjs",
-          "manifestSha256": "f1c2505a7dc34aa982b476de37d85da9938e7e21938682a538052b371af25316",
+          "manifest": "packages/foundation/0.1.74/workspace-layout/manifest.json",
+          "bundle": "packages/foundation/0.1.74/workspace-layout/dist/workspace-layout.mjs",
+          "manifestSha256": "f882bf379a60543568c4c09cbfcf21c7c9e50e8068365bbb2b14dd8a7cb81c0a",
           "bundleSha256": "10715f500eb7e23ddac315eba90e9e180f459578fa391b46d1c54bb9929809b7"
         },
         {
           "id": "settings",
-          "manifest": "packages/foundation/0.1.73/settings/manifest.json",
-          "bundle": "packages/foundation/0.1.73/settings/dist/settings.mjs",
-          "manifestSha256": "8a2eb359c89e151977ae4ec1cb3b103ba2d8d1433c9d02da4ad15766b8eb80ac",
-          "bundleSha256": "1dfca8beee4c3f286a733f34b3e91455bb29afa33c8863cded3c7420c9ffed01"
+          "manifest": "packages/foundation/0.1.74/settings/manifest.json",
+          "bundle": "packages/foundation/0.1.74/settings/dist/settings.mjs",
+          "manifestSha256": "0f71dd61b9fa489176571d40e97648a4d76004e32089177b91efcb986f6ffef7",
+          "bundleSha256": "fca7f9129c1b356a22e590cf0f5ed6df70afe92d11d51b03fce5bc9b0bdcadac"
         },
         {
           "id": "module-dev",
-          "manifest": "packages/foundation/0.1.73/module-dev/manifest.json",
-          "bundle": "packages/foundation/0.1.73/module-dev/dist/module-dev.mjs",
-          "manifestSha256": "5f47edac8844e33897b2c967ac6c1c97eb05d5b93e28d46288f07b2d42ce48b2",
+          "manifest": "packages/foundation/0.1.74/module-dev/manifest.json",
+          "bundle": "packages/foundation/0.1.74/module-dev/dist/module-dev.mjs",
+          "manifestSha256": "e7598b888ec023d923b11f7b5245d628dcf2f9f3657223877e86c2fec8732715",
           "bundleSha256": "2f4012665097f46a08db6bf352ededd4289dd34a9b0ca419e203ff7148549714"
         },
         {
           "id": "explorer",
-          "manifest": "packages/foundation/0.1.73/explorer/manifest.json",
-          "bundle": "packages/foundation/0.1.73/explorer/dist/explorer.mjs",
-          "manifestSha256": "8706597d4bfe5ee28977b50bbeb349244352f6b1921dc136f6ca6f80e99f34d9",
+          "manifest": "packages/foundation/0.1.74/explorer/manifest.json",
+          "bundle": "packages/foundation/0.1.74/explorer/dist/explorer.mjs",
+          "manifestSha256": "e9bb02efd7a2f2844b55963afd54aa37bec1c2bcfc75e1cd7dd0f918886303ea",
           "bundleSha256": "61f263325281e5c6659911c31bf7e5f117b3446c35c505ebd0765567bb75f934"
         },
         {
           "id": "viewer",
-          "manifest": "packages/foundation/0.1.73/viewer/manifest.json",
-          "bundle": "packages/foundation/0.1.73/viewer/dist/viewer.mjs",
-          "manifestSha256": "9a2999bff867097e37237471ffda531d7967f27ebfc5e1b2d5b98fd682705d9d",
+          "manifest": "packages/foundation/0.1.74/viewer/manifest.json",
+          "bundle": "packages/foundation/0.1.74/viewer/dist/viewer.mjs",
+          "manifestSha256": "2d8f6ee2867f505d5f10ca9502b332713ea291f03e4f72e6c1f3161160395ce0",
           "bundleSha256": "750783ecca717b11dc768729c99bd7e2b3603e5d5d5ae871cfe5b2a22d6c95f8"
         },
         {
           "id": "terminal-panel",
-          "manifest": "packages/foundation/0.1.73/terminal-panel/manifest.json",
-          "bundle": "packages/foundation/0.1.73/terminal-panel/dist/terminal-panel.mjs",
-          "manifestSha256": "584a420aadf18e8e0b32fd5ba95abf678d8f2e12d3f1f1e1512db7ec30a5091e",
+          "manifest": "packages/foundation/0.1.74/terminal-panel/manifest.json",
+          "bundle": "packages/foundation/0.1.74/terminal-panel/dist/terminal-panel.mjs",
+          "manifestSha256": "0e8f1dcb1d76222c2819814d1bbaa9b34b92bf982a8f875d10a0c3a9899a4e6c",
           "bundleSha256": "b6adcbc50d9fdb4d5d541435ab7006539c4ec4a57eadc9c7b7a975650758b714"
         },
         {
           "id": "projects-panel",
-          "manifest": "packages/foundation/0.1.73/projects-panel/manifest.json",
-          "bundle": "packages/foundation/0.1.73/projects-panel/dist/projects-panel.mjs",
-          "manifestSha256": "721efe3bc9096654cb0476430f98ac23449cd849a6356367b8206f01bafddd54",
+          "manifest": "packages/foundation/0.1.74/projects-panel/manifest.json",
+          "bundle": "packages/foundation/0.1.74/projects-panel/dist/projects-panel.mjs",
+          "manifestSha256": "6686a143ea65da0b33ee270cf452300a17a85dad11832f20ae2f96586c7112d2",
           "bundleSha256": "fec94b43763f1c3e25c406fa66bc815490105e8eff4a59a4eb5cf92cdaf502f7"
         },
         {
           "id": "left-sidebar",
-          "manifest": "packages/foundation/0.1.73/left-sidebar/manifest.json",
-          "bundle": "packages/foundation/0.1.73/left-sidebar/dist/left-sidebar.mjs",
-          "manifestSha256": "18d2a7e8a3d0023f1e29a543020bee90a3235165ffc9f0ba6d6aa8998cf4b593",
+          "manifest": "packages/foundation/0.1.74/left-sidebar/manifest.json",
+          "bundle": "packages/foundation/0.1.74/left-sidebar/dist/left-sidebar.mjs",
+          "manifestSha256": "e3d15a988de3ee38a2703c884ab82ef4f71ae7d16baef22dcc38950f800dc059",
           "bundleSha256": "160cd412737fbf5c7862db26b6cf73c88e5225d748be11351ac4b2a66f18a706"
         },
         {
           "id": "sidebar",
-          "manifest": "packages/foundation/0.1.73/sidebar/manifest.json",
-          "bundle": "packages/foundation/0.1.73/sidebar/dist/sidebar.mjs",
-          "manifestSha256": "765245250d69778d434b614c66fb87d1287ec57ec180060085bb869580756896",
+          "manifest": "packages/foundation/0.1.74/sidebar/manifest.json",
+          "bundle": "packages/foundation/0.1.74/sidebar/dist/sidebar.mjs",
+          "manifestSha256": "6425227cf12e9986c30966cd2162ca966bbfff930beb62da90807cd3a448cadd",
           "bundleSha256": "aee1d1a5534b06bcbbab9c782a3314eb902e001b7c9bf9ccb2d2be5e2c06bf2e"
         }
       ]
