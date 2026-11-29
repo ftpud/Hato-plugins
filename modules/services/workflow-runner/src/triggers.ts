@@ -18,6 +18,8 @@ export interface ArmedTrigger {
   port?: number;
   path?: string;
   disarm: () => Promise<void>;
+  /** Plugin triggers: deliver an event fired through the runner's `fire` method. */
+  deliver?: (raw: string) => boolean;
 }
 
 /** Tracks ports and Unix socket paths bound across active runs in this daemon process. */

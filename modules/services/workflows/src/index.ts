@@ -6,7 +6,7 @@ import type { AppModule, ModuleContext, DaemonTarget } from "@hato/sdk/types";
 import { isLibraryRef } from "@hato/sdk/library";
 import { daemonTargetFor, errMsg, type WorkspaceDescriptor } from "@hato/sdk/runtime";
 import { exportMcpTools } from "@hato/sdk/mcp";
-import { INTERNAL_MCP_SERVERS, WORKFLOW_REFERENCE, WORKFLOW_RUNNER_VERSION, capabilityMcpServer, edgeType, isAgentBlock, isInternalMcp, normalizeDefinition, validateWorkflow, type WorkflowRunEnv, type WorkflowRun } from "@hato/sdk/workflows";
+import { INTERNAL_MCP_SERVERS, WORKFLOW_REFERENCE, WORKFLOW_RUNNER_VERSION, capabilityMcpServer, cloudRunView, edgeType, isAgentBlock, isInternalMcp, normalizeDefinition, validateWorkflow, type WorkflowBlockContribution, type WorkflowRunEnv, type WorkflowRun } from "@hato/sdk/workflows";
 import { advertisedChoices, providerChoiceKey } from "@hato/sdk/workflow-provider-options";
 import { agentActivity } from "@hato/sdk/persistent-agents";
 import { WORKFLOW_TEMPLATES } from "@hato/sdk/workflow-templates";
@@ -85,13 +85,29 @@ async function daemonCall(ctx: ModuleContext, d: WorkspaceDescriptor, target: st
 const runner = (ctx: ModuleContext, d: WorkspaceDescriptor, method: string, args: any = {}, timeoutMs?: number) =>
   daemonCall(ctx, d, "workflow-runner", method, { projectId: d.projectId, ...args }, timeoutMs);
 
+/** Plugin block types enabled on the run machine (its workflow runtime reports them), cached briefly. */
+type BlockTypes = { blocks: WorkflowBlockContribution[]; plugins: { id: string; enabled: boolean }[] };
+const blockTypesCache = new Map<string, { at: number; value: Promise<BlockTypes> }>();
+async function blockTypes(ctx: ModuleContext, d: WorkspaceDescriptor): Promise<BlockTypes> {
+  const hit = blockTypesCache.get(d.machineId);
+  if (hit && Date.now() - hit.at < 5000) return hit.value;
+  const value = runner(ctx, d, "blockTypes").then((r: any) => ({ blocks: Array.isArray(r?.blocks) ? r.blocks : [], plugins: Array.isArray(r?.plugins) ? r.plugins : [] }))
+    .catch(e => { ctx.log.warn("workflow block types", errMsg(e)); blockTypesCache.delete(d.machineId); return { blocks: [], plugins: [] }; });
+  blockTypesCache.set(d.machineId, { at: Date.now(), value });
+  return value;
+}
+/** Hato Cloud sees plugin blocks according to their `cloud` setting; enforced here, on the host. */
+const viaCloud = (meta: any) => meta?.caller === "cloud";
+
 async function catalog(ctx: ModuleContext, d: WorkspaceDescriptor) {
   const c = await ctx.modules.call("persistent-agents", "catalog", { workspaceId: d.id }, { timeoutMs: 120_000 });
+  const types = await blockTypes(ctx, d);
   const mcps = ((await ctx.modules.call("persistence", "settings.get", { key: "persistent-agents.mcps" })) || []).filter((m: any) => m.enabled !== false);
   const preferred = await ctx.modules.call("persistence", "settings.get", { key: "workflows.defaultProfile" }).catch(() => null);
   const defaultProfileId = c.profiles.some((p: any) => p.id === preferred) ? preferred : c.profiles[0]?.id || "";
   return { defaultProfileId, workspace: { id: d.id, name: d.name, machineId: d.machineId, location: d.location }, profiles: c.profiles.map((p: any) => ({ id: p.id, name: p.name, provider: p.provider })), // Workflow blocks read skills and instruction files from the workspace; Library entries are chat/agent-only for now.
-    skills: c.skills.filter((k: any) => !isLibraryRef(k.path)), agentFiles: c.agentFiles.filter((f: any) => !isLibraryRef(f.path)), mcps: [...INTERNAL_MCP_SERVERS.filter(m => d.location !== "cloud" || m.id !== "internal-local-mcp"), ...mcps].map((m: any) => ({ id: m.id, name: m.name })), templates: WORKFLOW_TEMPLATES.map(t => ({ id: t.id, name: t.name, description: t.description })) };
+    skills: c.skills.filter((k: any) => !isLibraryRef(k.path)), agentFiles: c.agentFiles.filter((f: any) => !isLibraryRef(f.path)), mcps: [...INTERNAL_MCP_SERVERS.filter(m => d.location !== "cloud" || m.id !== "internal-local-mcp"), ...mcps].map((m: any) => ({ id: m.id, name: m.name })), templates: WORKFLOW_TEMPLATES.map(t => ({ id: t.id, name: t.name, description: t.description })),
+    blocks: types.blocks, plugins: types.plugins };
 }
 /** Desktop tools endpoints, one per workflow, reused so a new run or a save never revokes the
  *  token a live session is using. Lost with this module's memory; then issued anew. */
@@ -146,7 +162,7 @@ async function startWorkflow(ctx: ModuleContext, d: WorkspaceDescriptor, id: str
   ctx.events.emit("workflows.changed", { workspaceId: d.id, runId: r.id });
   return r;
 }
-const available = async (ctx: ModuleContext, d: WorkspaceDescriptor) => { const c = await catalog(ctx, d); return { profiles: c.profiles, mcps: c.mcps }; };
+const available = async (ctx: ModuleContext, d: WorkspaceDescriptor) => { const c = await catalog(ctx, d); return { profiles: c.profiles, mcps: c.mcps, blocks: c.blocks, plugins: c.plugins }; };
 
 /** A background agent that edits this project's workflows through the configurator endpoint. */
 async function configurator(ctx: ModuleContext, d: WorkspaceDescriptor, a: any) {
@@ -340,8 +356,9 @@ const mod: AppModule = {
       return { sessionId: st.sessionId, messages, before: view.before ?? null };
     },
     async runs(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "runs", { workflowId: a.workflowId }); },
-    async runDetail(ctx, a) {
+    async runDetail(ctx, a, meta) {
       const d = await resolve(ctx, a.workspaceId), r: WorkflowRun = await runner(ctx, d, "run", { id: a.runId });
+      if (viaCloud(meta)) return cloudRunView(r, (await blockTypes(ctx, d)).blocks);
       if (r.projectId !== d.projectId) throw new Error("Run belongs to another project");
       // Chatboxes remain usable after the workflow finishes. Read the actual session,
       // rather than treating the last workflow invocation's status as current activity.
@@ -361,6 +378,22 @@ const mod: AppModule = {
     },
     async blockOutput(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "blockOutput", { runId: a.runId, blockId: a.blockId, offset: a.offset, limit: a.limit }); },
     async cancel(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "cancel", { id: a.runId }); },
+    // ---- plugin blocks (INC-019)
+    /** A card action: forwarded to the block's plugin (Cloud only for blocks with cloud "interact"). */
+    async blockAction(ctx, a, meta) {
+      return runner(ctx, await resolve(ctx, a.workspaceId), "blockAction", { runId: a.runId, blockId: a.blockId, actionId: a.actionId, value: a.value, via: viaCloud(meta) ? "cloud" : "desktop" });
+    },
+    async cancelBlock(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "cancelBlock", { runId: a.runId, blockId: a.blockId }); },
+    /** Which secret settings are set per block of a workflow (never the values). */
+    async blockSecrets(ctx, a, meta) {
+      if (viaCloud(meta)) throw new Error("Secret settings are not available over Hato Cloud");
+      return runner(ctx, await resolve(ctx, a.workspaceId), "blockSecrets", { workflowId: a.workflowId });
+    },
+    /** Store or clear a secret setting on the run machine; it never enters the definition. */
+    async setBlockSecret(ctx, a, meta) {
+      if (viaCloud(meta)) throw new Error("Secret settings are not available over Hato Cloud");
+      return runner(ctx, await resolve(ctx, a.workspaceId), "setBlockSecret", { workflowId: a.workflowId, blockId: a.blockId, key: a.key, value: a.value ?? null });
+    },
     async answer(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "answer", { runId: a.runId, blockId: a.blockId, pauseId: a.pauseId, answer: a.answer }); },
     async chat(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "chat", { runId: a.runId, blockId: a.blockId, text: a.text }); },
     async sendText(ctx, a) { return runner(ctx, await resolve(ctx, a.workspaceId), "sendText", { runId: a.runId, blockId: a.blockId, text: a.text }); },

@@ -8,10 +8,11 @@ import { isAbsolutePath } from "@hato/sdk/platform";
 import { errMsg } from "@hato/sdk/runtime";
 import {
   WORKFLOW_REFERENCE, WORKFLOW_RUNNER_VERSION, type WorkflowActiveRun, type WorkflowDefinition, type WorkflowRun, type WorkflowRunEnv,
-  blockingIssues, edgeType, isAgentBlock, isCapabilityBlock, isTriggerBlock, normalizeDefinition, preview, validateWorkflow,
+  blockingIssues, edgeType, isAgentBlock, isCapabilityBlock, isTriggerBlock, normalizeDefinition, preview, stripSecretConfig, validateWorkflow,
 } from "@hato/sdk/workflows";
 import { WORKFLOW_TEMPLATES } from "@hato/sdk/workflow-templates";
-import { adoptDefinition, promptBlock, recordMcpActivity, recordProviderTurn, setAutonomousClaudeTurns, timerAction, timerDelay, armTriggers, releaseAllTriggers, openTextInputs, sendText, useTrigger, settle, cancel, chat, drive, execs, initEngine, invoke, messages, newExec, stateOf, steer, toolTargets, sessionToolCatalogue, touch, track, transfer, useMeeting, answer, type Exec, type ProviderTurnEvent } from "./engine";
+import { availability, blockAction, blockAsk, blockLog, blockUpdate, cancelPluginBlock, dropSecrets, fire, initPluginBlocks, secretKeys, setSecret } from "./plugin-blocks";
+import { ask, log as blockLogLine, adoptDefinition, promptBlock, recordMcpActivity, recordProviderTurn, setAutonomousClaudeTurns, timerAction, timerDelay, armTriggers, releaseAllTriggers, openTextInputs, sendText, useTrigger, settle, cancel, chat, drive, execs, initEngine, invoke, messages, newExec, stateOf, steer, toolTargets, sessionToolCatalogue, touch, track, transfer, useMeeting, answer, type Exec, type ProviderTurnEvent } from "./engine";
 import { imageAttachments } from "@hato/sdk/images";
 import { initMcp, issueEndpoint, revokeWhere, type Scope } from "./mcp";
 import { terminalAction } from "./terminal";
@@ -51,8 +52,12 @@ async function definition(projectId: string, id: string) {
   if (!r) throw new Error(`Workflow '${id}' not found`);
   return { definition: JSON.parse(r.data) as WorkflowDefinition, revision: Number(r.revision) };
 }
+/** Gateway-supplied availability (providers, MCP servers) plus this machine's plugin blocks. */
+const withBlocks = async (available?: any) => ({ ...(available || {}), ...(await availability()) });
 async function saveDefinition(projectId: string, raw: any, expected: number | null | undefined, available?: any, mcpEnv?: Pick<WorkflowRunEnv, "mcpServers" | "mcpConfigs">) {
-  const def = normalizeDefinition(raw);
+  available = await withBlocks(available);
+  // Secret settings live in the runtime's secret store, never in a definition.
+  const def = stripSecretConfig(normalizeDefinition(raw), available.blocks);
   const current = (await ctxRef.host.db.query<any>(db, "SELECT revision, data, project FROM definitions WHERE id=?", [def.id]))[0];
   if (current && current.project !== projectId) throw new Error("This workflow id belongs to another project; choose a new id");
   if (expected === null && current) throw new Error(`Workflow '${def.id}' already exists (revision ${current.revision}); read it and pass its revision`);
@@ -131,8 +136,9 @@ function starter(templateId?: string) {
 }
 
 async function configTool(s: Extract<Scope, { kind: "config" }>, name: string, a: any) {
-  const available = { profiles: s.profiles, mcps: s.mcps };
-  if (name === "workflows_reference") return WORKFLOW_REFERENCE + `\n\nTemplates: ${WORKFLOW_TEMPLATES.map(t => `${t.id} (${t.description})`).join("; ")}.\nProviders on this machine: ${JSON.stringify(s.profiles)}.`;
+  const available = await withBlocks({ profiles: s.profiles, mcps: s.mcps });
+  if (name === "workflows_reference") return WORKFLOW_REFERENCE + `\n\nTemplates: ${WORKFLOW_TEMPLATES.map(t => `${t.id} (${t.description})`).join("; ")}.\nProviders on this machine: ${JSON.stringify(s.profiles)}.`
+    + (available.blocks.length ? `\nPlugin blocks on this machine: ${JSON.stringify(available.blocks.map(b => ({ type: b.type, label: b.label, summary: b.summary, role: b.role, routes: b.routes, settings: b.settings.filter(x => x.type !== "secret").map(x => ({ key: x.key, type: x.type, required: x.required, options: x.options })) })))}.` : "");
   if (name === "workflows_list") return listDefinitions(s.projectId);
   if (name === "workflows_read") {
     if (a.id === "new") return { revision: null, definition: starter(a.template_id) };
@@ -267,6 +273,8 @@ const mod: AppModule = {
     db = await ctx.host.db.openNamespace("workflow-runner");
     await ctx.host.db.exec(db, "CREATE TABLE IF NOT EXISTS definitions(id TEXT PRIMARY KEY, project TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL); CREATE INDEX IF NOT EXISTS definitions_project ON definitions(project); CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, project TEXT NOT NULL, workflow TEXT NOT NULL, created TEXT NOT NULL, data TEXT NOT NULL, env TEXT NOT NULL); CREATE INDEX IF NOT EXISTS runs_workflow ON runs(project, workflow, created)");
     initEngine(ctx, save);
+    await initPluginBlocks(ctx, db, { touch: x => touch(x as Exec), log: blockLogLine, stateOf: (x, id) => stateOf(x as Exec, id),
+      ask: (x, b, s, q) => ask(x as Exec, b, s, q), execs: () => execs.values() });
     ctx.events.on("agent-runner.toolActivity", async (event: any) => {
       if (!event.workflow?.runId || !event.workflow?.blockId) return;
       try { recordMcpActivity(await execFor(event.workflow.runId), event.workflow.blockId, event.sessionId, event.update); }
@@ -310,6 +318,7 @@ const mod: AppModule = {
       const active = [...execs.values()].some(x => x.run.workflowId === a.id && x.run.projectId === a.projectId && (x.driving || x.busy.size));
       if (active) throw new Error("Cancel this workflow's active runs before deleting it");
       await ctx.host.db.exec(db, "DELETE FROM definitions WHERE id=? AND project=?", [String(a.id), String(a.projectId)]);
+      await dropSecrets(String(a.projectId), String(a.id));
       return null;
     },
     templates: () => WORKFLOW_TEMPLATES.map(t => ({ id: t.id, name: t.name, description: t.description })),
@@ -319,7 +328,7 @@ const mod: AppModule = {
       const env: WorkflowRunEnv = a.env;
       if (!env?.root || !isAbsolutePath(env.root) || !env.workspaceId || !Array.isArray(env.profiles)) throw new Error("Invalid workflow run environment");
       const { definition: def } = await definition(String(a.projectId), String(a.workflowId));
-      const issues = blockingIssues(validateWorkflow(def, { profiles: env.profiles, mcps: env.mcpServers }));
+      const issues = blockingIssues(validateWorkflow(def, await withBlocks({ profiles: env.profiles, mcps: env.mcpServers })));
       if (issues.length) throw new Error(`Fix the workflow first: ${issues.slice(0, 3).map(i => i.message).join("; ")}`);
       if (a.startBlockId && !def.blocks.some(b => b.id === a.startBlockId)) throw new Error("Unknown start block");
       const run: WorkflowRun = {
@@ -399,6 +408,25 @@ const mod: AppModule = {
       await revokeWhere(ctx, s => s.kind === "run" && s.runId === a.id);
       return { sessions: stored.run.blocks.map(s => s.sessionId).filter(Boolean) };
     },
+    // ---- plugin blocks (INC-019)
+    /** Plugin block contributions and plugin states on this machine (the gateway's catalog). */
+    async blockTypes() { return availability(0); },
+    /** Secret settings: keys that are set per block (values never leave the runtime). */
+    async blockSecrets(_ctx, a, meta) { gateway(meta); return secretKeys(String(a.projectId), String(a.workflowId)); },
+    async setBlockSecret(_ctx, a, meta) {
+      gateway(meta);
+      await definition(String(a.projectId), String(a.workflowId));
+      await setSecret(String(a.projectId), String(a.workflowId), String(a.blockId), String(a.key), a.value === null || a.value === undefined ? null : String(a.value));
+      return null;
+    },
+    /** A card action chosen on the desktop or in Hato Cloud (`via: "cloud"` is checked against the block's cloud setting). */
+    async blockAction(_ctx, a, meta) { gateway(meta); return blockAction(await execFor(String(a.runId)), String(a.blockId), String(a.actionId), a.value, a.via === "cloud"); },
+    async cancelBlock(_ctx, a, meta) { gateway(meta); const x = execs.get(String(a.runId)); return { cancelled: !!x && cancelPluginBlock(x, String(a.blockId)) }; },
+    // Called by plugins (the caller must own the block type): live card, log, questions, trigger events.
+    blockUpdate: async (_ctx, a, meta) => blockUpdate(meta, a),
+    blockLog: async (_ctx, a, meta) => blockLog(meta, a),
+    blockAsk: (_ctx, a, meta) => blockAsk(meta, a),
+    fire: async (_ctx, a, meta) => fire(meta, a, (x, blockId, input) => (x as Exec).triggers.get(blockId)?.deliver?.(input) ?? false),
     apps: (_ctx, a) => listApps(String(a.root)),
     async appAction(ctx, a, meta) { gateway(meta); return appAction(ctx, String(a.root), String(a.name), "", String(a.action), Number(a.lines) || 200); },
     /** Workflow MCP endpoint for a configurator agent created by the gateway. */

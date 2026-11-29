@@ -8,8 +8,9 @@ import { acpServer, transportOf } from "@hato/sdk/mcp-servers";
 import type { AgentProfile } from "@hato/sdk/persistent-agents";
 import {
   type WorkflowBlock, type WorkflowBlockState, type WorkflowDefinition, type WorkflowEdge, type WorkflowRun, type WorkflowRunEnv,
-  capabilityMcpServer, edgeType, isAgentBlock, isCapabilityBlock, isInternalMcp, isStartBlock, isTriggerBlock, isEventSource, preview, renderPrompt,
+  capabilityMcpServer, edgeType, isAgentBlock, isBuiltinTrigger, isCapabilityBlock, isInternalMcp, isStartBlock, isTriggerBlock, isEventSource, pluginBlock, pluginOfType, preview, renderPrompt,
 } from "@hato/sdk/workflows";
+import { armPluginTrigger, cancelPluginCalls, capabilityId, resolveCapabilities, runPluginStep, type PluginCapability } from "./plugin-blocks";
 import { appAction, runScript } from "./procs";
 import { issueEndpoint, revokeWhere } from "./mcp";
 import { armFileTrigger, armHttpTrigger, armSocketTrigger, applyTriggerPatch, renderTriggerOutput, type ArmedTrigger } from "./triggers";
@@ -36,6 +37,9 @@ export interface Exec {
   joins: Map<string, { resolved: Set<string>; active: Set<string>; outputs: Map<string, string>; fired: boolean }>;
   fetched: Map<string, number>; meetingWaiters: Map<string, Set<() => void>>; participantStatuses: Map<string, string>;
   procs: Set<Handle>; cancelled: boolean; flowFailed?: string; driving: boolean; deadline?: ReturnType<typeof setTimeout>;
+  /** Plugin block calls in flight, and capability results of plugin capability blocks. */
+  pluginCalls: Map<string, { plugin: string; type: string; abandon: (e: Error) => void }>;
+  pluginCaps: Map<string, PluginCapability>;
 }
 
 let ctx: ModuleContext;
@@ -48,9 +52,9 @@ export function setAutonomousClaudeTurns(enabled: boolean) { trackAutonomousClau
 const now = () => new Date().toISOString();
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const block = (x: Exec, id: string) => { const b = x.def.blocks.find(b => b.id === id); if (!b) throw new Error(`Unknown block '${id}'`); return b; };
-export const stateOf = (x: Exec, id: string) => { let s = x.run.blocks.find(s => s.blockId === id); if (!s) { s = { blockId: id, status: "idle", runs: 0, log: [] }; x.run.blocks.push(s); } return s; };
+export const stateOf = (x: { run: WorkflowRun }, id: string) => { let s = x.run.blocks.find(s => s.blockId === id); if (!s) { s = { blockId: id, status: "idle", runs: 0, log: [] }; x.run.blocks.push(s); } return s; };
 const outputLimit = (x: Exec) => x.def.settings?.outputLimitChars ?? 200_000;
-function log(s: WorkflowBlockState, kind: WorkflowBlockState["log"][number]["kind"], text: string) {
+export function log(s: WorkflowBlockState, kind: WorkflowBlockState["log"][number]["kind"], text: string) {
   s.log.push({ at: now(), kind, text: text.length > 4000 ? text.slice(0, 4000) + "…" : text });
   if (s.log.length > 200) s.log.splice(0, s.log.length - 200);
 }
@@ -127,6 +131,7 @@ export function newExec(run: WorkflowRun, env: WorkflowRunEnv): Exec {
     triggers: new Map(), triggerWaiters: new Map(), queues: new Map(), inputs: new Set(), answers: new Map(), background: new Set(),
     mcpUpdateErrors: new Map(), queuedPrompts: new Map(), providerTurns: new Map(), pendingProviderEvents: new Map(),
     loops: new Map(), steps: 0, joins: new Map(), fetched: new Map(), meetingWaiters: new Map(), participantStatuses: new Map(run.blocks.map(s => [s.blockId, s.status])), procs: new Set(), cancelled: false, driving: false,
+    pluginCalls: new Map(), pluginCaps: new Map(),
   };
   for (const s of run.blocks) if (s.output !== undefined) x.outputs.set(s.blockId, s.output);
   execs.set(run.id, x);
@@ -240,7 +245,12 @@ export async function invoke(x: Exec, id: string, input: string, ancestors: stri
         break;
       }
       case "ai": case "chatbox": output = await agent(x, b, s, input, images); break;
-      default: throw new Error(`Unsupported block type '${b.type}'`);
+      default: {
+        if (!pluginOfType(b.type)) throw new Error(`Unsupported block type '${b.type}'`);
+        if (isTriggerBlock(b)) { const armed = await armTrigger(x, b); return JSON.stringify({ armed: true, endpoint: armed.endpoint }); }
+        output = await runPluginStep(x, b, s, input);
+        break;
+      }
     }
     assertActive(x);
     completeBlock(x, s, output);
@@ -532,12 +542,19 @@ export async function armTrigger(x: Exec, b: WorkflowBlock) {
   assertActive(x);
   await disarmTrigger(x, b.id);
   let fired = 0;
-  const arm = b.type === "http_trigger" ? armHttpTrigger : b.type === "socket_trigger" ? armSocketTrigger : armFileTrigger;
-  const armed = await arm(ctx, x, b, (raw, templateInput) => {
+  const deliver = (raw: string, templateInput: string) => {
     const accepted = fireTrigger(x, b.id, raw, templateInput, fired + 1);
     if (accepted) fired++;
     return accepted;
-  });
+  };
+  let armed: ArmedTrigger;
+  if (!isBuiltinTrigger(b)) {
+    const p = await armPluginTrigger(x, b);
+    armed = { blockId: b.id, type: b.type as ArmedTrigger["type"], endpoint: p.endpoint, disarm: p.disarm, deliver: (raw: string) => deliver(raw, raw) };
+  } else {
+    const arm = b.type === "http_trigger" ? armHttpTrigger : b.type === "socket_trigger" ? armSocketTrigger : armFileTrigger;
+    armed = await arm(ctx, x, b, deliver);
+  }
   if (x.cancelled) { await armed.disarm().catch(() => {}); throw new Error("Workflow run was cancelled"); }
   x.triggers.set(b.id, armed);
   const s = stateOf(x, b.id);
@@ -611,7 +628,8 @@ function fireTrigger(x: Exec, id: string, raw: string, templateInput: string, co
   s.runs++; s.input = preview(raw, 20_000);
   s.output = output.slice(-outputLimit(x)); x.outputs.set(id, output);
   log(s, "response", output);
-  const limit = b.trigger?.continuous ? Infinity : Math.max(1, b.trigger?.maxEvents ?? 1);
+  // Plugin triggers stay armed until the run ends or an agent disarms them.
+  const limit = !isBuiltinTrigger(b) || b.trigger?.continuous ? Infinity : Math.max(1, b.trigger?.maxEvents ?? 1);
   for (const wake of [...(x.triggerWaiters.get(id) || [])]) wake(output);
   if (count >= limit) {
     const armed = x.triggers.get(id)!;
@@ -644,6 +662,7 @@ export async function useTrigger(x: Exec, id: string, a: any) {
     log(stateOf(x, id), "lifecycle", was ? "Trigger disarmed by an agent" : "Disarm requested; trigger was not armed");
     return status();
   }
+  if (action === "configure" && !isBuiltinTrigger(b)) throw new Error(`Trigger '${b.label}' is configured in the designer`);
   if (action === "configure" || action === "arm" || action === "start") {
     const patch = { ...a }; delete patch.action; delete patch.block_id; delete patch.input; delete patch.timeout_seconds;
     const wasArmed = x.triggers.has(id);
@@ -672,7 +691,7 @@ export async function useTrigger(x: Exec, id: string, a: any) {
   return status();
 }
 
-async function ask(x: Exec, b: WorkflowBlock, s: WorkflowBlockState, question: string): Promise<string> {
+export async function ask(x: Exec, b: WorkflowBlock, s: WorkflowBlockState, question: string): Promise<string> {
   const pauseId = crypto.randomUUID();
   Object.assign(s, { status: "awaiting_user_input", question, pauseId });
   log(s, "prompt", question);
@@ -712,6 +731,24 @@ export function toolCatalogue(x: Exec, b: WorkflowBlock, startupFailures?: Recor
     const startupFailure = startupFailures?.[serverId] || startupFailures?.[configuredName] ||
       startupFailures?.[configuredName.replace(/\p{White_Space}/gu, "_")];
     const pending = (t.type === "mcp" || t.type === "browser") && (!attached.has(serverId) || !!startupFailure);
+    const plugin = pluginBlock(t.type);
+    if (pluginOfType(t.type)) {
+      const cap = x.pluginCaps.get(t.id);
+      const pluginState = !plugin ? { status: "unavailable", reason: `Plugin ${pluginOfType(t.type)} is not available on this machine` }
+        : plugin.role === "capability" ? (cap?.error ? { status: "unavailable", reason: cap.error } : !cap ? { status: "pending_restart", reason: "Hato attaches this capability before the next turn." }
+          : cap.mcp && !attached.has(capabilityId(t)) ? { status: "pending_restart", reason: x.mcpUpdateErrors.get(b.id) || "This capability is attached before the next turn." } : { status: "ready" })
+        : { status: stateOf(x, t.id).status };
+      return {
+        block_id: t.id, name: t.label, type: t.type, ...(t.description || plugin?.summary ? { description: t.description || plugin!.summary } : {}),
+        invocation: plugin?.role === "capability" ? (cap?.mcp ? "provider_mcp_tools" : "instructions") : "workflow_use_block",
+        ...pluginState,
+        ...(plugin?.role === "trigger" ? { actions: ["status", "arm", "disarm", "wait", "fetch"], ...(x.triggers.get(t.id) ? { endpoint: x.triggers.get(t.id)!.endpoint } : {}) } : {}),
+        ...(plugin?.routes.length ? { routes: plugin.routes } : {}),
+        ...(plugin?.inputSchema ? { input_schema: plugin.inputSchema } : {}),
+        ...(cap?.mcp ? { server_name: cap.mcp.name } : {}),
+        ...(cap?.instructions ? { usage: cap.instructions } : {}),
+      };
+    }
     return {
       block_id: t.id, name: t.label, type: t.type, ...(t.description ? { description: t.description } : {}),
       invocation: (t.type === "mcp" || t.type === "browser") && !pending ? "provider_mcp_tools" : t.type === "task_controls" ? "workspace_task_tools" : "workflow_use_block",
@@ -749,6 +786,7 @@ function instructions(x: Exec, b: WorkflowBlock) {
     caps.includes("terminal_control") ? "Terminal Control: always call workflow_use_block with the connected Terminal Control block_id and action list, read or write. read/write take key; read accepts cursor; write takes text. These calls are logged on the block. Do not use direct workspace terminals_* tools. Reuse existing terminals; do not start agents in terminals." : "",
     caps.includes("browser") ? "Browser: drive the connected browser session only through the browser commands with its session id. Look before acting (browser_screenshot quality low, browser_text or browser_elements), click and type by element ref, and verify the result. The user watches the session live and may also interact with it." : "",
     caps.includes("task_controls") ? "Task controls: use the workspace tasks_list, tasks_create, tasks_start_agent and tasks_reconcile tools (they need the Hato desktop open)." : "",
+    ...toolTargets(x, b.id).map(t => x.pluginCaps.get(t.id)?.instructions).filter(Boolean).map(text => `${text}`),
     paths.length ? `Available paths: ${JSON.stringify(paths)}. Call workflow_choose_path with one of them before you finish; your final answer is passed to the chosen path.` : "",
     b.type === "chatbox" ? "You are a chat with the user. Use your connected tools when they help answer." : "Your final message is this block's output.",
   ].filter(Boolean).join("\n");
@@ -771,6 +809,7 @@ function sessionConfig(x: Exec, b: WorkflowBlock) {
     if (transportOf(m) !== "stdio" && m.auth?.type === "oauth") throw new Error(`MCP server “${m.name}” needs fresh authorization. Start a new workflow run to reconnect it.`);
     return { id: m.id, ...acpServer(m) };
   });
+  for (const t of targets) { const mcp = x.pluginCaps.get(t.id)?.mcp; if (mcp) extra.push({ id: mcp.id, ...acpServer(mcp) }); }
   const workspaceMcp = (workspaceTools || targets.some(t => t.type === "task_controls")) && !!x.env.daemon;
   const name = `${x.run.workflowName} · ${b.label}`.slice(0, 120), model = b.model || "", agentFile = b.agentFile || null;
   const trackAutonomous = profile.provider === "claude" ? trackAutonomousClaudeTurns : undefined;
@@ -812,6 +851,7 @@ async function reconfigure(x: Exec, b: WorkflowBlock, s: WorkflowBlockState) {
   const targets = toolTargets(x, b.id);
   const desired = new Set(targets.map(t => capabilityMcpServer(t)).filter(Boolean));
   if (targets.some(t => t.type === "task_controls") && x.env.daemon) desired.add("internal-remote-mcp");
+  for (const t of targets) { const mcp = x.pluginCaps.get(t.id)?.mcp; if (mcp) desired.add(mcp.id); }
   const removing = [...attachedMcpIds(s.sessionConfig)].some(id => !desired.has(id));
   let token: string | undefined;
   try {
@@ -864,6 +904,7 @@ async function turn(x: Exec, s: WorkflowBlockState, text: string, images?: Image
 }
 
 async function agent(x: Exec, b: WorkflowBlock, s: WorkflowBlockState, input: string, images?: ImageAttachment[]) {
+  await resolveCapabilities(x, toolTargets(x, b.id));
   const fresh = !s.sessionId;
   if (fresh) { s.sessionId = await createSession(x, b, s); touch(x); }
   else await reconfigure(x, b, s);
@@ -1104,6 +1145,7 @@ export async function cancel(x: Exec, reason = "Cancelled by the user") {
   for (const s of x.run.blocks) delete s.queueDepth;
   for (const set of [...x.triggerWaiters.values()]) for (const wake of [...set]) wake("");
   for (const p of x.answers.values()) p.reject(new Error("Workflow run was cancelled"));
+  cancelPluginCalls(x);
   x.answers.clear();
   for (const listeners of [...x.meetingWaiters.values()]) for (const wake of [...listeners]) wake();
   for (const h of x.procs) await ctx.host.process.terminate(h, "SIGKILL").catch(() => {});

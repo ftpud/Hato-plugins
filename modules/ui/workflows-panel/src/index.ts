@@ -5,7 +5,8 @@
 import type { AppModule, ModuleContext, UiNode } from "@hato/sdk/types";
 import type { BrowserState } from "@hato/sdk/browser";
 import { errMsg } from "@hato/sdk/runtime";
-import { blockingIssues, isStartBlock, isAgentBlock, normalizeDefinition, validateWorkflow, type WorkflowEdgeType } from "@hato/sdk/workflows";
+import { blockingIssues, isStartBlock, isAgentBlock, normalizeDefinition, pluginBlock, validateWorkflow, type WorkflowEdgeType } from "@hato/sdk/workflows";
+import { availableFor, useCatalogBlocks } from "./plugin-blocks";
 import { CARD } from "./style";
 import { S, ACTIVE, btn, call, latestRun, muted, text, shownRunId, rememberChatHistory } from "./state";
 import { addBlock, block, changed, connect, designer, duplicateBlock, edge, mutate, openDraft, redoDraft, removeBlock, renameBlockId, saveDraft, setField, undoDraft, loadProviderChoices } from "./designer";
@@ -55,6 +56,7 @@ async function setup(ctx: ModuleContext) {
     if (!S.visible && !S.designerOpen) { await refreshList(ctx); return; }
     const [c, l, r] = await Promise.all([call(ctx, "catalog"), call(ctx, "list"), call(ctx, "runs")]);
     if (mine !== S.epoch) return;
+    useCatalogBlocks(c);
     Object.assign(S, { catalog: c, list: l, recent: r });
     listLoaded = true;
     publishRail(ctx);
@@ -117,7 +119,7 @@ async function openDesigner(ctx: ModuleContext, wf: string) {
   // Providers and MCP servers change outside the panel; offer the current ones in the designer.
   const catalog = await call(ctx, "catalog").catch(() => null);
   if (mine !== S.epoch) return;
-  if (catalog) { S.catalog = catalog; if (S.draft) S.issues = validateWorkflow(S.draft, { profiles: catalog.profiles, mcps: catalog.mcps }); }
+  if (catalog) { S.catalog = catalog; useCatalogBlocks(catalog); if (S.draft) S.issues = validateWorkflow(S.draft, availableFor(catalog)); }
   if (S.selectedId !== wf || !S.draft) await openDraft(ctx, wf); S.designerOpen = true; schedule(ctx); await refreshDetails(ctx);
 }
 async function createAndDesign(ctx: ModuleContext) {
@@ -463,6 +465,49 @@ const mod: AppModule = {
             b.trigger = t;
           }, `${id}:trigger:${f}`);
           if (a === "triggerBool" || ["protocol", "mode", "method", "framing"].includes(f)) ctx.ui.invalidate();
+          return;
+        }
+        // ---- plugin blocks (INC-019)
+        case "pluginField": case "pluginBool": {
+          const [, id, f] = key.split(":"); const b = block(id); if (!b) return;
+          const setting = pluginBlock(b.type)?.settings.find(x => x.key === f); if (!setting || setting.type === "secret") return;
+          const raw = a === "pluginBool" ? v === true || value === "true" : value;
+          mutate(() => {
+            const config = { ...(b.config || {}) };
+            if (raw === "" || raw === undefined) delete config[f];
+            else config[f] = setting.type === "number" && String(raw).trim() !== "" && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+            if (Object.keys(config).length) b.config = config; else delete b.config;
+          }, `${id}:cfg:${f}`);
+          if (a === "pluginBool" || setting.type === "select") ctx.ui.invalidate();
+          return;
+        }
+        case "secretText": S.answers.set(key, value); return;
+        case "secretSave": case "secretClear": {
+          const ref = key.startsWith("sec:") ? key : value, [, blockId, secretKey] = ref.split(":"), wf = S.draft?.id;
+          if (!wf || !blockId || !secretKey) return;
+          const secret = a === "secretClear" ? null : String(ev.inputs?.[ref] ?? S.answers.get(ref) ?? "");
+          if (secret === "") return;
+          await act(ctx, async () => {
+            await call(ctx, "setBlockSecret", { workflowId: wf, blockId, key: secretKey, value: secret });
+            S.answers.delete(ref);
+            S.secretKeys.set(wf, await call(ctx, "blockSecrets", { workflowId: wf }));
+            S.notice = secret === null ? "Secret cleared" : "Secret stored on the run machine";
+          });
+          return;
+        }
+        case "cardText": S.cardTexts.set(key, value); return;
+        case "cardConfirm": S.cardConfirm = value || null; ctx.ui.invalidate(); return;
+        case "cardAction": {
+          const ref = key.startsWith("cact:") ? (() => { const [, runId, blockId, actionId] = key.split(":"); return { runId, blockId, actionId }; })() : v;
+          if (!ref?.runId || !ref.blockId || !ref.actionId) return;
+          const textKey = `cact:${ref.runId}:${ref.blockId}:${ref.actionId}`;
+          const typed = ev.inputs?.[textKey] ?? S.cardTexts.get(textKey);
+          S.cardConfirm = null;
+          await act(ctx, async () => {
+            await call(ctx, "blockAction", { runId: ref.runId, blockId: ref.blockId, actionId: ref.actionId, ...(typed !== undefined ? { value: String(typed) } : {}) });
+            S.cardTexts.delete(textKey);
+            await reloadRun(ctx, ref.runId);
+          });
           return;
         }
         case "mcpServer": { const id = key.split(":")[1]; const b = block(id); if (!b) return; mutate(() => { b.mcp = { serverId: value }; }); ctx.ui.invalidate(); return; }

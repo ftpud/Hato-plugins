@@ -11,6 +11,8 @@ import { transferEdges } from "./transfers";
 import { BLOCK_GROUPS, CARD, blockColor, blockIcon, edgeStyle, statusColor, statusText } from "./style";
 import { S, ACTIVE, btn, call, field, icon, input, muted, shownRun, text } from "./state";
 import { browserPreview, blockStatus, blockRunView, statusLabel } from "./runs";
+import { availableFor, colorOf, iconOf, newPluginBlock, pluginDetail, pluginGroups, pluginInspector, pluginState } from "./plugin-blocks";
+import { pluginBlock, pluginOfType } from "@hato/sdk/workflows";
 
 // ---------------------------------------------------------------- draft editing
 
@@ -22,6 +24,12 @@ export async function openDraft(ctx: ModuleContext, id: string) {
   const r = await call(ctx, "get", { id });
   Object.assign(S, { selectedId: id, draft: r.definition, revision: r.revision, issues: r.issues || [], dirty: false, undo: [], redo: [], selection: null, lastSnapshot: { at: 0, field: "" }, confirm: null });
   S.defs.set(id, r.definition);
+  await loadSecretKeys(ctx, id);
+}
+/** Which secret settings are stored for this workflow's plugin blocks (never the values). */
+export async function loadSecretKeys(ctx: ModuleContext, id: string) {
+  if (!S.draft?.blocks.some(b => pluginOfType(b.type))) return;
+  try { S.secretKeys.set(id, await call(ctx, "blockSecrets", { workflowId: id })); } catch { /* older runtime: secrets unavailable */ }
 }
 function snapshot(fieldKey = "") {
   if (!S.draft) return;
@@ -31,7 +39,7 @@ function snapshot(fieldKey = "") {
   S.lastSnapshot = { at: t, field: fieldKey };
   S.undo.push(JSON.stringify(S.draft)); if (S.undo.length > 80) S.undo.shift(); S.redo = [];
 }
-export function changed() { S.dirty = true; if (S.draft) S.issues = validateWorkflow(S.draft, S.catalog ? { profiles: S.catalog.profiles, mcps: S.catalog.mcps } : undefined); }
+export function changed() { S.dirty = true; if (S.draft) S.issues = validateWorkflow(S.draft, availableFor(S.catalog)); }
 export function mutate(fn: (d: WorkflowDefinition) => void, fieldKey = "") { if (!S.draft) return; snapshot(fieldKey); fn(S.draft); changed(); }
 export function undoDraft() { if (S.draft && S.undo.length) { S.redo.push(JSON.stringify(S.draft)); S.draft = JSON.parse(S.undo.pop()!); changed(); S.selection = null; S.lastSnapshot = { at: 0, field: "" }; } }
 export function redoDraft() { if (S.draft && S.redo.length) { S.undo.push(JSON.stringify(S.draft)); S.draft = JSON.parse(S.redo.pop()!); changed(); S.selection = null; S.lastSnapshot = { at: 0, field: "" }; } }
@@ -54,6 +62,7 @@ export function addBlock(type: string) {
   if (type === "start_button") b.prompt = "Describe what this run should do.";
   if (type === "skill") b.description = "When to use these instructions.";
   if (type === "mcp") b.mcp = { serverId: S.catalog?.mcps?.[0]?.id || "" };
+  newPluginBlock(b);
   mutate(dd => { dd.blocks.push(b); });
   // "Add next": connect from the selected block in the current mode.
   if (sel && (S.mode !== "use" || isAgentBlock(sel)) && !isStartBlock(b) && !isTriggerBlock(b) && b.type !== "text_input") connect(sel.id, id);
@@ -64,13 +73,17 @@ export function connect(from: string, to: string) {
   const a = block(from), b = block(to); if (!a || !b) return;
   let type: WorkflowEdgeType = S.mode;
   // Capability and tool-only targets are always used; non-agents cannot use.
-  if (["terminal_control", "task_controls", "mcp", "browser", "skill", "meeting"].includes(b.type) && isAgentBlock(a)) type = "use";
+  if ((["terminal_control", "task_controls", "mcp", "browser", "skill", "meeting"].includes(b.type) || pluginBlock(b.type)?.role === "capability") && isAgentBlock(a)) type = "use";
   if (type === "use" && !isAgentBlock(a)) type = "follow";
-  if (type === "path" && a.type !== "ai" && a.type !== "yes_no_prompt") type = "follow";
+  const routes = pluginBlock(a.type)?.routes || [];
+  if (type === "follow" && routes.length) type = "path";
+  if (type === "path" && a.type !== "ai" && a.type !== "yes_no_prompt" && !routes.length) type = "follow";
   let label: string | undefined;
   if (type === "path") {
     const used = d.edges.filter(e => e.from === from && edgeType(e) === "path").map(e => e.label);
-    label = a.type === "yes_no_prompt" ? (used.includes("yes") ? "no" : "yes") : (() => { for (let i = 1; ; i++) if (!used.includes(`route-${i}`)) return `route-${i}`; })();
+    label = a.type === "yes_no_prompt" ? (used.includes("yes") ? "no" : "yes")
+      : routes.length ? routes.find(r => !used.includes(r)) || routes[0]
+      : (() => { for (let i = 1; ; i++) if (!used.includes(`route-${i}`)) return `route-${i}`; })();
   }
   if (d.edges.some(e => e.from === from && e.to === to && edgeType(e) === type && (e.label || "") === (label || ""))) return;
   const e: WorkflowEdge = { id: newEdgeId(d, from, to), from, to, type, ...(label ? { label } : {}) };
@@ -121,7 +134,7 @@ export async function loadProviderChoices(ctx: ModuleContext, id: string, refres
 // ---------------------------------------------------------------- canvas
 
 function cardFor(b: WorkflowBlock): CanvasItem {
-  const color = blockColor[b.type] || "#888888";
+  const color = colorOf(b.type);
   const st = designerRun()?.blocks.find(s => s.blockId === b.id);
   const status = blockStatus(b, st);
   const selected = S.selection?.kind === "block" && S.selection.id === b.id;
@@ -132,21 +145,23 @@ function cardFor(b: WorkflowBlock): CanvasItem {
     : b.type === "browser" ? (b.browser?.name || b.browser?.sessionId || "Choose a session")
     : b.type === "mcp" ? (c?.mcps?.find((m: any) => m.id === b.mcp?.serverId)?.name || b.mcp?.serverId || "")
     : isAgentBlock(b) ? `${c?.profiles?.find((p: any) => p.id === b.profileId)?.name || b.provider || "Default provider"}${b.model ? ` · ${b.model}` : ""}`
+    : pluginOfType(b.type) ? pluginDetail(b, st)
     : (b.prompt || b.description || "").replace(/\s+/g, " ");
   const running = status === "running", waiting = st && ["awaiting_user_input", "awaiting_permission"].includes(status);
   return {
     key: b.id, x: b.position.x, y: b.position.y, width: CARD.width, height: CARD.height, port: true,
     ...(running ? { pulse: "primary" } : waiting ? { pulse: "warning" } : {}),
-    style: { background: "background", borderColor: selected ? "primary" : issue ? "danger" : "border", borderWidth: selected ? 2 : 1, radius: 8, shadow: selected ? "md" : "sm" },
+    style: { background: "background", borderColor: selected ? "primary" : issue || pluginState(b)?.level === "error" ? "danger" : "border", borderWidth: selected ? 2 : 1, radius: 8, shadow: selected ? "md" : "sm" },
     children: [
       { type: "row", key: "head", gap: 4, style: { background: color, paddingX: 8, paddingY: 3 }, children: [
-        { type: "button", key: "ic", text: "", iconSvg: blockIcon[b.type] || blockIcon.workflow, iconSize: 13, action: "", small: true, variant: "ghost", style: { color: "#ffffff" } } as UiNode,
-        { type: "label", key: "type", text: blockInfo(b.type)?.label || b.type, size: "xs", weight: "semibold", color: "#ffffff", grow: true },
+        { type: "button", key: "ic", text: "", iconSvg: iconOf(b.type), iconSize: 13, action: "", small: true, variant: "ghost", style: { color: "#ffffff" } } as UiNode,
+        { type: "label", key: "type", text: blockInfo(b.type)?.label || pluginOfType(b.type) || b.type, size: "xs", weight: "semibold", color: "#ffffff", grow: true },
         ...(st && status !== "idle" ? [{ type: "label", key: "status", text: statusText[status] || status, size: "xs", weight: "bold", color: "#ffffff" } as UiNode] : []),
       ] },
       { type: "column", key: "body", gap: 2, style: { paddingX: 8, paddingY: 5 }, children: [
         { type: "label", key: "name", text: b.label || b.id, size: "sm", weight: "semibold" },
         { type: "label", key: "detail", text: detail.length > 60 ? detail.slice(0, 59) + "…" : detail || " ", size: "xs", color: "muted" },
+        ...(st?.card?.progress !== undefined && running ? [{ type: "progress", key: "progress", value: st.card.progress, height: 3 } as UiNode] : []),
         ...(st && (status === "failed" || waiting) ? [{ type: "label", key: "state", text: status === "failed" ? `⚠ ${(st.error || "").slice(0, 56)}` : status === "awaiting_permission" ? "Waiting for permission" : "Waiting for your answer", size: "xs", color: statusColor(status) } as UiNode] : []),
       ] },
     ],
@@ -165,18 +180,20 @@ function edgesFor(): CanvasEdge[] {
 function addBlockMenu(): UiNode {
   const q = S.addFilter.trim().toLowerCase();
   const listed = new Set(BLOCK_GROUPS.flatMap(g => g.types));
-  const groups = [...BLOCK_GROUPS, { title: "Other", types: WORKFLOW_BLOCKS.map(b => b.type).filter(t => !listed.has(t)) }];
+  const plugins = pluginGroups();
+  const groups = [...BLOCK_GROUPS, { title: "Other", types: WORKFLOW_BLOCKS.map(b => b.type).filter(t => !listed.has(t)) },
+    ...plugins.map(g => ({ title: g.title, types: g.items.map(i => i.type) }))];
   const filter = { type: "textInput", key: "add-filter", value: S.addFilter, changeAction: "addFilter", placeholder: "Filter blocks", autoFocus: true, prefixSvg: uiIcons.search } as UiNode;
   const children: UiNode[] = [];
   let estimate = 0; // The popup only caps its height, so the scrolling list needs an explicit one.
   for (const g of groups) {
-    const items = g.types.map(t => WORKFLOW_BLOCKS.find(b => b.type === t)).filter((b): b is (typeof WORKFLOW_BLOCKS)[number] => !!b)
+    const items = g.types.map(t => blockInfo(t)).filter((b): b is NonNullable<ReturnType<typeof blockInfo>> => !!b)
       .filter(b => !q || b.label.toLowerCase().includes(q) || b.summary.toLowerCase().includes(q) || b.type.includes(q));
     if (!items.length) continue;
     children.push(muted(`grp-${g.title}`, g.title.toUpperCase(), { weight: "semibold" }));
     estimate += 26 + items.length * 50;
     for (const b of items) children.push({ type: "row", key: `add-${b.type}`, gap: 8, align: "center", children: [
-      { type: "icon", key: "i", svg: blockIcon[b.type] || blockIcon.workflow, size: 16, color: blockColor[b.type] } as UiNode,
+      { type: "icon", key: "i", svg: iconOf(b.type), size: 16, color: colorOf(b.type) } as UiNode,
       { type: "column", key: "c", grow: true, children: [{ type: "choice", key: "ch", text: b.label, description: b.summary, action: "addBlock", value: b.type, selected: false, mark: "",
         style: { background: "transparent", borderWidth: 0, paddingX: 4, paddingY: 3 } } as UiNode] },
     ] } as UiNode);
@@ -196,7 +213,7 @@ function toolbar(): UiNode {
     addBlockMenu(),
     muted("mode-label", "Connect:", { wrap: false }),
     ...(["follow", "queue", "use", "path"] as WorkflowEdgeType[]).map(m => btn(`mode-${m}`, edgeStyle[m].name, "mode", { value: m, variant: S.mode === m ? "primary" : "ghost",
-      tooltip: m === "follow" ? "Run the target with this block's output" : m === "queue" ? "Like Follow, but waits in line while the target is busy and feeds it in once free" : m === "use" ? "The target becomes a tool of this AI Agent or Chatbox" : "A named route chosen by an AI Agent or Yes/No Prompt" })),
+      tooltip: m === "follow" ? "Run the target with this block's output" : m === "queue" ? "Like Follow, but waits in line while the target is busy and feeds it in once free" : m === "use" ? "The target becomes a tool of this AI Agent or Chatbox" : "A named route chosen by an AI Agent, a Yes/No Prompt or a block with routes" })),
     icon("undo", blockIcon.undo, "undo", "Undo", { disabled: !S.undo.length }),
     icon("redo", blockIcon.redo, "redo", "Redo", { disabled: !S.redo.length }),
     { type: "spacer", key: "sp" },
@@ -257,7 +274,7 @@ function blockInspector(b: WorkflowBlock): UiNode[] {
   const k = (f: string) => `f:${b.id}:${f}`, info = blockInfo(b.type), c = S.catalog;
   const out: UiNode[] = [
     { type: "row", key: "bh", gap: 6, children: [
-      { type: "button", key: "bi", text: "", iconSvg: blockIcon[b.type], action: "", small: true, variant: "ghost", style: { color: blockColor[b.type] } } as UiNode,
+      { type: "button", key: "bi", text: "", iconSvg: iconOf(b.type), action: "", small: true, variant: "ghost", style: { color: colorOf(b.type) } } as UiNode,
       text("bt", info?.label || b.type, { weight: "semibold", grow: true, size: "md" }),
       icon("dup", uiIcons.copy, "duplicateBlock", "Duplicate block", { value: b.id }),
       icon("del", uiIcons.trash, "confirmBlock", "Delete block", { value: b.id }),
@@ -313,6 +330,7 @@ function blockInspector(b: WorkflowBlock): UiNode[] {
     if (!S.browsers.length) out.push(muted("browser-help", "Create a session in the Browser panel."));
     if (b.browser?.sessionId) out.push(browserPreview(b, "inspector"));
   }
+  if (pluginOfType(b.type)) out.push(...pluginInspector(b));
   if (b.type === "mcp") out.push(field("mcp", "MCP server", { type: "select", key: `mcp:${b.id}`, value: b.mcp?.serverId || "", action: "mcpServer", options: (c?.mcps || []).map((m: any) => ({ value: m.id, label: m.name })) } as UiNode));
   if (S.draft!.edges.filter(e => e.to === b.id && edgeType(e) !== "use").length > 1)
     out.push(field("join", "When several connections arrive", { type: "select", key: k("join"), value: b.join || "all", action: "field", options: [{ value: "all", label: "Wait for all active branches" }, { value: "any", label: "Run on the first one" }] } as UiNode));

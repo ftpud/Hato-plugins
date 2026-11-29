@@ -6,6 +6,7 @@ import { followKey, transcriptItems } from "@hato/sdk/chat-transcript";
 import { transferEdges } from "./transfers";
 import { blockColor, blockIcon, edgeStyle, statusColor, statusText } from "./style";
 import { S, btn, card, icon, muted, text, type RunDetail } from "./state";
+import { askButtons, cardView, colorOf, iconOf } from "./plugin-blocks";
 
 const RUN_LABEL: Record<string, string> = { idle: "Ready", running: "Running", waiting: "Waiting", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" };
 export const statusLabel = (s?: string) => RUN_LABEL[s || "idle"] || (s ? s[0].toUpperCase() + s.slice(1) : "Ready");
@@ -51,7 +52,7 @@ export function preview(key: string, def: WorkflowDefinition, run: RunDetail | u
       ...(s === "running" ? { pulse: "primary" } : PAUSED.has(s) ? { pulse: "warning" } : {}),
       style: { background: s === "running" ? "selection" : "background", borderColor: sel ? "primary" : s === "idle" ? "border" : statusColor(s), borderWidth: sel ? 2 : 1, radius: 5, opacity: s === "skipped" || s === "cancelled" ? 0.55 : 1 },
       children: [{ type: "row", key: "r", gap: 5, style: { paddingX: 6, height: BOX.h - 2 }, children: [
-        { type: "label", key: "d", text: "●", size: "xs", color: s === "idle" ? blockColor[b.type] || "muted" : dotColor(s) },
+        { type: "label", key: "d", text: "●", size: "xs", color: s === "idle" ? colorOf(b.type) : dotColor(s) },
         { type: "label", key: "l", text: b.label.length > 15 ? b.label.slice(0, 14) + "…" : b.label, size: "xs", weight: "medium" },
       ] }],
     };
@@ -132,7 +133,7 @@ export function blockRunView(run: RunDetail, b: WorkflowBlock, st: WorkflowBlock
   const k = (s: string) => `${prefix}:${run.id}:${b.id}:${s}`;
   const chat = b.type === "chatbox" ? chatStatus(st) : null;
   const out: UiNode[] = [{ type: "row", key: k("h"), gap: 6, children: [
-    { type: "button", key: "i", text: "", iconSvg: blockIcon[b.type] || blockIcon.workflow, iconSize: 14, action: "", small: true, variant: "ghost", style: { color: blockColor[b.type] } } as UiNode,
+    { type: "button", key: "i", text: "", iconSvg: iconOf(b.type), iconSize: 14, action: "", small: true, variant: "ghost", style: { color: colorOf(b.type) } } as UiNode,
     text("n", b.label, { weight: "semibold", grow: true, wrap: false }),
     { type: "row", key: "chip", gap: 4, style: { background: "raised", radius: 10, paddingX: 7, paddingY: 1 }, children: [
       { type: "label", key: "d", text: "●", size: "xs", color: chat?.color || dotColor(st.status) },
@@ -141,9 +142,12 @@ export function blockRunView(run: RunDetail, b: WorkflowBlock, st: WorkflowBlock
     ...(st.sessionId ? [icon("chat", blockIcon.chat, "openChat", "Open this block's agent session in the AI chat", { value: st.sessionId })] : []),
   ] }];
   if (st.error) out.push({ type: "status", key: k("err"), level: "error", text: st.error });
+  if (st.card) out.push(...cardView(run.id, b, st.card, k));
   if (st.status === "awaiting_user_input" && st.question) {
     out.push(outputBox(k("q"), st.question, true));
-    if (b.type === "yes_no_prompt") out.push({ type: "row", key: k("yn"), gap: 6, children: [
+    const choices = askButtons(run.id, b, st, k("ask"));
+    if (choices) out.push(choices);
+    else if (b.type === "yes_no_prompt") out.push({ type: "row", key: k("yn"), gap: 6, children: [
       btn("yes", "Yes", "answer", { value: { runId: run.id, blockId: b.id, pauseId: st.pauseId, answer: "yes" }, variant: "primary" }),
       btn("no", "No", "answer", { value: { runId: run.id, blockId: b.id, pauseId: st.pauseId, answer: "no" } }),
     ] });

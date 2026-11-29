@@ -310,6 +310,23 @@
       ]
     },
     {
+      "id": "example-blocks",
+      "name": "Example workflow blocks",
+      "type": "Automation",
+      "core": false,
+      "author": "Hato contributors",
+      "version": "0.1.0",
+      "coreVersion": "^0.1.0",
+      "description": "Example plugin-defined workflow blocks: a routed step, an approval with a live card, a trigger and a capability block.",
+      "dependencies": {
+        "foundation": "^0.1.0",
+        "automation": "^0.1.18"
+      },
+      "modules": [
+        "example-blocks"
+      ]
+    },
+    {
       "id": "library",
       "name": "Library",
       "type": "Automation",
