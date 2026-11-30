@@ -25,7 +25,7 @@ const mod: AppModule = {
       const now = new Date().toISOString();
       const [sessions, runs, active] = await Promise.all([
         ctx.modules.call<RunnerSession[]>("agent-runner", "list", {}, { timeoutMs: 10_000 }).catch(() => []),
-        ctx.modules.call<RunnerRun[]>("workflow-runner", "runs", {}, { timeoutMs: 10_000 }).catch(() => []),
+        ctx.modules.call<RunnerRun[]>("workflow-runner", "runsAll", { limit: 50 }, { timeoutMs: 10_000 }).catch(() => []),
         ctx.modules.call<ActiveWorkflow[]>("workflow-runner", "active", {}, { timeoutMs: 10_000 }).catch(() => []),
       ]);
       const seen = new Set<string>();

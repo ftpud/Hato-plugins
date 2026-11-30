@@ -89,10 +89,11 @@ test("runs list pages by creation time and flags waiting runs", async () => {
     { id: "r2", workflowName: "B", status: "running", createdAt: "2026-01-02T00:00:00.000Z" },
     { id: "r1", workflowName: "A", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
   ];
-  const ctx = fakeCtx({ "workflow-runner:runs": rows, "workflow-runner:active": [{ runId: "r1", attention: [{ blockId: "ask", kind: "question" }] }] });
+  const ctx = fakeCtx({ "workflow-runner:runsAll": rows, "workflow-runner:active": [{ runId: "r1", attention: [{ blockId: "ask", kind: "question" }] }] });
   const first = await mod.methods["runs.list"](ctx, { limit: 2 }, meta);
+  assert.deepEqual(ctx.seen[0], { id: "workflow-runner", method: "runsAll", args: { limit: 200 } });
   assert.deepEqual(first.runs.map(r => r.id), ["r3", "r2"]);
-  assert.equal(first.before, "2026-01-02T00:00:00.000Z");
+  assert.equal(first.before, "2026-01-02T00:00:00.000Z|r2");
   const second = await mod.methods["runs.list"](ctx, { limit: 2, before: first.before }, meta);
   assert.deepEqual(second.runs.map(r => r.id), ["r1"]);
   assert.equal(second.before, null);
@@ -137,4 +138,53 @@ test("runs send routes to chatbox or text input and host.info keeps only metadat
   const info = await mod.methods["host.info"](ctx, { deviceFingerprint: "abc", allowApprovalsFromWeb: false }, meta);
   assert.equal(info.settings.allowApprovalsFromWeb, false);
   assert.equal(info.device.fingerprint, "abc");
+});
+
+test("permission allow never selects allow_always", async () => {
+  const ctx = fakeCtx({
+    "agent-runner:view": { session: { id: "s1" }, messages: [], before: null, queued: [], permissions: [{
+      id: "p", createdAt: "t", request: { toolCall: { title: "Bash", kind: "execute" }, options: [
+        { optionId: "always", kind: "allow_always", label: "Always" },
+        { optionId: "once", kind: "allow_once", label: "Allow" },
+        { optionId: "reject", kind: "reject_once", label: "Deny" },
+      ] },
+    }] },
+    "agent-runner:permission": null,
+  });
+  const view = await mod.methods["sessions.view"](ctx, { id: "s1" }, meta);
+  assert.deepEqual([view.permissions[0].allowOptionId, view.permissions[0].denyOptionId], ["once", "reject"]);
+  await mod.methods["sessions.permission"](ctx, { id: "s1", permissionId: "p", allow: true }, meta);
+  assert.equal(ctx.seen.at(-1).args.optionId, "once");
+  await mod.methods["sessions.permission"](ctx, { id: "s1", permissionId: "p", allow: false }, meta);
+  assert.equal(ctx.seen.at(-1).args.optionId, "reject");
+});
+
+test("a run without a definition fails closed and rejects block actions", async () => {
+  const current = { id: "run-9", status: "succeeded", createdAt: "t", blocks: [
+    { blockId: "b", status: "succeeded", runs: 1, card: { title: "SECRET" }, output: "SECRET", log: [{ text: "SECRET" }] },
+  ] };
+  const ctx = fakeCtx({ "workflow-runner:run": current, "workflow-runner:blockTypes": { blocks: contributions } });
+  const { run: view } = await mod.methods["runs.view"](ctx, { runId: "run-9" }, meta);
+  assert.equal(view.blocks[0].cloudAccess, "none");
+  assert.deepEqual(Object.keys(view.blocks[0]).sort(), ["blockId", "cloudAccess", "label", "runs", "status"].sort());
+  await assert.rejects(mod.methods["runs.blockAction"](ctx, { runId: "run-9", blockId: "b", actionId: "go" }, meta), /Unknown workflow block/);
+});
+
+test("only the restricted browser caller is accepted", async () => {
+  const ctx = fakeCtx({ "agent-runner:list": [] });
+  for (const caller of ["daemon-client", "cloud", "browser", ""]) {
+    await assert.rejects(mod.methods["sessions.list"](ctx, {}, { caller }), /Only the Hato host/);
+  }
+});
+
+test("runs paging uses a timestamp+id cursor so ties are not dropped", async () => {
+  const rows = [
+    { id: "b", workflowName: "B", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+    { id: "a", workflowName: "A", status: "running", createdAt: "2026-01-01T00:00:00.000Z" },
+  ];
+  const ctx = fakeCtx({ "workflow-runner:runsAll": rows, "workflow-runner:active": [] });
+  const first = await mod.methods["runs.list"](ctx, { limit: 1 }, meta);
+  assert.deepEqual(first.runs.map(r => r.id), ["b"]);
+  const second = await mod.methods["runs.list"](ctx, { limit: 1, before: first.before }, meta);
+  assert.deepEqual(second.runs.map(r => r.id), ["a"]);
 });

@@ -444,7 +444,8 @@ const mod: AppModule = {
         const hostId = String(ev.value);
         const current = web.get(hostId)?.allowApprovals !== false;
         return run(ctx, "Saving this setting…", async () => {
-          await ctx.modules.call(SERVICE, "setWebSetting", { hostId, allowApprovalsFromWeb: !current });
+          try { await ctx.modules.call(SERVICE, "setWebSetting", { hostId, allowApprovalsFromWeb: !current }); }
+          catch { throw new Error("Could not change this setting on the host."); }
           await loadWeb(ctx, hostId);
         });
       }
@@ -452,7 +453,8 @@ const mod: AppModule = {
         const p = webPayload(ev.value);
         if (!p.hostId || !p.publicKey || !p.code) return;
         return run(ctx, "Approving browser…", async () => {
-          await ctx.modules.call(SERVICE, "approveWebDevice", { hostId: p.hostId, publicKey: p.publicKey, name: p.name, code: p.code });
+          try { await ctx.modules.call(SERVICE, "approveWebDevice", { hostId: p.hostId, publicKey: p.publicKey, name: p.name, code: p.code }); }
+          catch { throw new Error("Could not approve this browser on the host."); }
           await loadWeb(ctx, String(p.hostId));
         });
       }
@@ -460,7 +462,8 @@ const mod: AppModule = {
         const p = webPayload(ev.value);
         if (!p.hostId || !p.publicKey) return;
         return run(ctx, "Revoking browser…", async () => {
-          await ctx.modules.call(SERVICE, "revokeWebDevice", { hostId: p.hostId, publicKey: p.publicKey });
+          try { await ctx.modules.call(SERVICE, "revokeWebDevice", { hostId: p.hostId, publicKey: p.publicKey }); }
+          catch { throw new Error("Could not revoke this browser on the host."); }
           await loadWeb(ctx, String(p.hostId));
         });
       }

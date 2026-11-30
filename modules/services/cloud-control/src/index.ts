@@ -7,7 +7,9 @@ import {
   LIMITS, accessOf, messageLimit, messageView, permissionView, runDetail, runLimit, runSummary, sessionView,
 } from "./view";
 
-const CALLERS = new Set(["cloud.browser", "daemon-client", "cloud"]);
+// Only the host's authenticated restricted handler may drive agents from a browser. Other
+// callers (including desktop modules) must use the desktop gateways that enforce the web setting.
+const CALLERS = new Set(["cloud.browser"]);
 const idOf = (value: unknown) => {
   const id = typeof value === "string" ? value.slice(0, 160) : "";
   if (!id || !/^[A-Za-z0-9_.:-]{1,160}$/.test(id)) throw new Error("Invalid id");
@@ -106,25 +108,28 @@ const mod: AppModule = {
 
     async "runs.list"(ctx, a, meta) {
       caller(meta);
-      const args: Record<string, unknown> = {};
-      if (a?.projectId) args.projectId = idOf(a.projectId);
-      if (a?.workflowId) args.workflowId = idOf(a.workflowId);
+      const projectId = a?.projectId ? idOf(a.projectId) : "";
+      const workflowId = a?.workflowId ? idOf(a.workflowId) : "";
+      // The browser has no workspace project context: use the bounded cross-project list, then
+      // filter here. A timestamp+id cursor pages ties without dropping runs.
       const [rows, active] = await Promise.all([
-        call<any[]>(ctx, "workflow-runner", "runs", args),
+        call<any[]>(ctx, "workflow-runner", "runsAll", { limit: 200 }),
         call<any[]>(ctx, "workflow-runner", "active", {}),
       ]);
       const waiting = new Set<string>();
       for (const run of (Array.isArray(active) ? active : [])) {
         if (Array.isArray(run?.attention) && run.attention.length) waiting.add(String(run.runId).slice(0, 160));
       }
-      const before = typeof a?.before === "string" ? a.before.slice(0, 40) : "";
+      const keyOf = (r: any) => `${String(r?.createdAt ?? "").slice(0, 40)}|${String(r?.id ?? "").slice(0, 160)}`;
+      const before = typeof a?.before === "string" ? a.before.slice(0, 220) : "";
       const sorted = (Array.isArray(rows) ? rows : [])
-        .filter(r => !before || String(r?.createdAt ?? "") < before)
-        .sort((x, y) => String(y?.createdAt ?? "").localeCompare(String(x?.createdAt ?? "")));
+        .filter(r => (!projectId || String(r?.projectId ?? "") === projectId) && (!workflowId || String(r?.workflowId ?? "") === workflowId))
+        .filter(r => !before || keyOf(r) < before)
+        .sort((x, y) => keyOf(y).localeCompare(keyOf(x)));
       const page = sorted.slice(0, runLimit(a?.limit));
       return {
         runs: page.map(r => runSummary(r, waiting)),
-        before: sorted.length > page.length ? String(page[page.length - 1]?.createdAt ?? "") || null : null,
+        before: sorted.length > page.length ? keyOf(page[page.length - 1]) : null,
       };
     },
 
@@ -185,7 +190,8 @@ const mod: AppModule = {
         call<any>(ctx, "workflow-runner", "run", { id: runId }), contributions(ctx),
       ]);
       const definitionBlock = (run?.definition?.blocks ?? []).find((b: any) => b?.id === blockId);
-      if (accessOf(definitionBlock?.type, blocks) !== "interact") throw new Error("This block does not accept actions from Hato Cloud");
+      if (!definitionBlock) throw new Error("Unknown workflow block");
+      if (accessOf(definitionBlock.type, blocks) !== "interact") throw new Error("This block does not accept actions from Hato Cloud");
       const state = (run?.blocks ?? []).find((s: any) => s?.blockId === blockId);
       if (!(state?.card?.actions ?? []).some((action: any) => action?.id === actionId)) throw new Error("This action is no longer offered");
       const value = a?.value === undefined || a?.value === null ? undefined : String(a.value).slice(0, LIMITS.actionValueChars);

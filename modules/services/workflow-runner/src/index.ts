@@ -103,7 +103,7 @@ async function listDefinitions(projectId: string) {
   return rows.map(r => { const d: WorkflowDefinition = JSON.parse(r.data); return { id: d.id, name: d.name, description: d.description, revision: Number(r.revision), updatedAt: d.updatedAt, blocks: d.blocks.length }; })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
-const summary = (run: WorkflowRun) => ({ id: run.id, workflowId: run.workflowId, workflowName: run.workflowName, status: run.status, createdAt: run.createdAt, completedAt: run.completedAt, error: run.error, input: preview(run.input, 300) });
+const summary = (run: WorkflowRun) => ({ id: run.id, workflowId: run.workflowId, workflowName: run.workflowName, projectId: run.projectId, status: run.status, createdAt: run.createdAt, completedAt: run.completedAt, error: run.error, input: preview(run.input, 300) });
 /** Run detail with bounded block payloads; page full outputs with blockOutput. */
 function detail(run: WorkflowRun) {
   return { ...run, blocks: run.blocks.map(s => ({ ...s, output: s.output === undefined ? undefined : preview(s.output, 16_000), outputChars: s.output?.length ?? 0, prompt: s.prompt === undefined ? undefined : preview(s.prompt, 8000), log: s.log.slice(-40), chat: s.chat?.slice(-60), meeting: s.meeting ? { ...s.meeting, messages: s.meeting.messages.slice(-60) } : undefined })) };
@@ -367,6 +367,14 @@ const mod: AppModule = {
       const rows = a.workflowId
         ? await ctx.host.db.query<any>(db, "SELECT data FROM runs WHERE project=? AND workflow=? ORDER BY created DESC LIMIT 30", [String(a.projectId), String(a.workflowId)])
         : await ctx.host.db.query<any>(db, "SELECT data FROM runs WHERE project=? ORDER BY created DESC LIMIT 50", [String(a.projectId)]);
+      return rows.map(r => { const run: WorkflowRun = JSON.parse(r.data); return summary(execs.get(run.id)?.run || dirty.get(run.id) || run); });
+    },
+    /** Newest runs across all projects, bounded. For Cloud activity/control: the browser has no
+     *  workspace project context, and a per-project query with an absent id returns nothing. */
+    async runsAll(ctx, a, meta) {
+      if (!["cloud-activity", "cloud-control"].includes(meta?.caller)) throw new Error("Only Cloud modules may list runs across projects");
+      const limit = Math.min(Math.max(Number(a?.limit) || 50, 1), 200);
+      const rows = await ctx.host.db.query<any>(db, "SELECT data FROM runs ORDER BY created DESC LIMIT ?", [limit]);
       return rows.map(r => { const run: WorkflowRun = JSON.parse(r.data); return summary(execs.get(run.id)?.run || dirty.get(run.id) || run); });
     },
     async run(_ctx, a) {

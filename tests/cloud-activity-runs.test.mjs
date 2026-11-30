@@ -43,12 +43,12 @@ test("snapshot combines agent sessions and workflow runs without payloads", asyn
   const ctx = { modules: { call: async (id, method, args) => {
     calls.push([id, method]);
     if (id === "agent-runner") return [{ id: "agent-1", name: "Assistant", status: "busy", createdAt: "2026-01-01T00:00:00.000Z" }];
-    if (method === "runs") return [{ id: "run-1", workflowName: "Flow", status: "waiting", createdAt: "2026-01-02T00:00:00.000Z", input: "SECRET PROMPT" }];
+    if (method === "runsAll") return [{ id: "run-1", workflowName: "Flow", status: "waiting", createdAt: "2026-01-02T00:00:00.000Z", input: "SECRET PROMPT" }];
     if (method === "active") return [{ runId: "run-1", attention: [{ blockId: "b", kind: "question", text: "SECRET QUESTION" }] }];
     return [];
   } } };
   const { items } = await mod.methods.snapshot(ctx);
-  assert.deepEqual(calls.map(c => c.join(":")), ["agent-runner:list", "workflow-runner:runs", "workflow-runner:active"]);
+  assert.deepEqual(calls.map(c => c.join(":")), ["agent-runner:list", "workflow-runner:runsAll", "workflow-runner:active"]);
   assert.equal(items.filter(i => i.kind === "workflow").length, 1);
   assert.equal(items.find(i => i.id === "run-1").reason, "question");
   assert.ok(!JSON.stringify(items).includes("SECRET"));

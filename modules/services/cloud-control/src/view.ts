@@ -1,6 +1,8 @@
 // Allowlisted projections for the encrypted Hato Cloud control channel. The browser can only see
-// what these functions return: bounded transcripts, permission cards and block cards. Secrets,
-// runner configuration, file paths and raw tool output are never copied into a view.
+// what these functions return: bounded transcripts, permission cards and block cards. Runner
+// configuration, file paths and raw runner state are never copied into a view. Tool arguments are
+// included only in the permission card the approver must see, and run/block output is bounded;
+// both travel inside the host's encrypted channel, never in Cloud metadata.
 import {
   cloudRunView, normalizeBlockCard, pluginBlock, pluginOfType,
   type WorkflowBlockContribution,
@@ -24,9 +26,10 @@ export const messageLimit = (value: unknown) => int(value, 1, LIMITS.messages, 2
 export const runLimit = (value: unknown) => int(value, 1, LIMITS.runs, 20);
 const firstString = (...values: unknown[]) => values.find(v => typeof v === "string" && v.trim()) as string | undefined;
 
-/** Built-in blocks are fully controllable; plugin blocks follow their manifest's `cloud` value. */
+/** Built-in blocks are fully controllable; anything unrecognized or plugin-owned defaults to none. */
 export function accessOf(type: unknown, contributions: WorkflowBlockContribution[]): CloudAccess {
   const name = String(type || "");
+  if (!name) return "none";
   if (!pluginOfType(name)) return "interact";
   return pluginBlock(name as any, contributions)?.cloud ?? "none";
 }
@@ -62,9 +65,11 @@ export function permissionView(p: any) {
   try { args = JSON.stringify(tool.arguments ?? tool.rawInput ?? tool.parameters ?? null) || ""; } catch { args = ""; }
   const options = (Array.isArray(request.options) ? request.options : []).slice(0, 8)
     .map((o: any) => ({ optionId: str(o?.optionId, 80), kind: str(o?.kind, 40), label: str(o?.label, 160) }))
-    .filter((o: { optionId: string; label: string }) => o.optionId && o.label);
-  const allowOptionId = options.find(o => /^allow/i.test(o.kind))?.optionId;
-  const denyOptionId = options.find(o => /^(reject|deny)/i.test(o.kind))?.optionId;
+    .filter((o: { optionId: string }) => o.optionId);
+  // Never let a web "Allow" click select allow_always: prefer the one-shot options exactly as the
+  // desktop runner does, and only then fall back to an older provider's prefixed kind.
+  const allowOptionId = (options.find(o => o.kind === "allow_once") ?? options.find(o => /^allow/i.test(o.kind)))?.optionId;
+  const denyOptionId = (options.find(o => o.kind === "reject_once") ?? options.find(o => /^(reject|deny)/i.test(o.kind)))?.optionId;
   return {
     id: str(p?.id, 160), createdAt: str(p?.createdAt, 40),
     tool: { title: str(tool.title, 200) || "Tool", kind: str(tool.kind, 80), arguments: args.slice(0, LIMITS.permissionArgs) },

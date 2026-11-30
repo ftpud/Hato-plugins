@@ -1,4 +1,4 @@
-import type { AppModule, CloudDaemonConnection, Handle, ModuleContext, StreamSubscription } from "@hato/sdk/types";
+import type { AppModule, CallMeta, CloudDaemonConnection, Handle, ModuleContext, StreamSubscription } from "@hato/sdk/types";
 import { cloudMachineId, errMsg, sshProfileSpec } from "@hato/sdk/runtime";
 import { callback, CloudHttpError, DEFAULT_SERVER, eventFrames, jsonResponse, serverOrigin, webPath } from "./protocol";
 
@@ -8,7 +8,7 @@ type Host = { id: string; name: string; publicKey: string; fingerprint: string; 
 type Project = { id: string; hostId: string; name: string; path: string };
 type ConnectionState = { state: "idle" | "connecting" | "connected" | "reconnecting" | "error"; error?: string };
 type Task = { label: string; step?: string };
-type WebDevice = { publicKey: string; fingerprint?: string; name?: string; approvedAt?: string; approvedBy?: string };
+type WebDevice = { publicKey: string; fingerprint?: string; name?: string; approvedAt?: string | number; approvedBy?: string };
 type WebPending = { publicKey: string; name?: string; code: string; fingerprint?: string };
 type WebAudit = { at?: string | number; time?: string | number; deviceFingerprint?: string; fingerprint?: string; method?: string; outcome?: string };
 type WebSetting = { allowApprovalsFromWeb: boolean };
@@ -32,6 +32,7 @@ let heartbeat: ReturnType<typeof setInterval> | undefined;
 let inventoryFetch: Promise<void> | null = null;
 const routes = new Map<string, CloudDaemonConnection>();
 const dialing = new Map<string, Promise<CloudDaemonConnection>>();
+const modulePushed = new Set<string>();
 const probes = new Set<string>();
 const serviceRecipients = new Set(["terminals", "persistent-agents", "workflows", "remote-runtime",
   "files", "git", "git-tasks", "projects", "run", "run-configurations", "acp", "debug", "language-service"]);
@@ -62,6 +63,7 @@ async function clearSession(ctx: ModuleContext, oldServer = server, forget = tru
   const active = [...routes.values()];
   routes.clear();
   dialing.clear();
+  modulePushed.clear();
   inventoryFetch = null;
   if (forget) {
     await ctx.host.cloud.clear(oldServer).catch(() => {});
@@ -311,6 +313,24 @@ async function signOut(ctx: ModuleContext) {
   await clearSession(ctx, origin);
 }
 
+/** The headless daemon has no built-ins: push the Cloud modules once per host connection so both
+ *  browser control and the activity connector have a live module to call. */
+async function ensureCloudModules(ctx: ModuleContext, id: string, route: CloudDaemonConnection) {
+  if (modulePushed.has(id)) return;
+  modulePushed.add(id);
+  try {
+    const { plugins } = await ctx.host.daemon.request<{ plugins: { id: string; active: boolean }[] }>(route.target, "plugins.list");
+    for (const [moduleId, label] of [["cloud-control", "Cloud control"], ["cloud-activity", "Cloud activity"]]) {
+      if (plugins.some(plugin => plugin.id === moduleId && plugin.active)) continue;
+      const pushed = await ctx.host.daemon.request<{ active: boolean; error?: string }>(route.target, "plugins.push", { id: moduleId });
+      if (!pushed.active) throw new Error(pushed.error || `${label} module did not activate`);
+    }
+  } catch (e) {
+    modulePushed.delete(id);
+    ctx.log.warn(`Could not enable Cloud modules: ${errMsg(e)}`);
+  }
+}
+
 function connect(ctx: ModuleContext, id: string): Promise<CloudDaemonConnection> {
   const existing = routes.get(id);
   if (existing) return Promise.resolve(existing);
@@ -336,6 +356,7 @@ function connect(ctx: ModuleContext, id: string): Promise<CloudDaemonConnection>
     catch (e) { await ctx.host.cloud.disconnect(route.target.connection); throw e; }
     routes.set(id, route);
     state(ctx, id, { state: "connected" });
+    void ensureCloudModules(ctx, id, route);
     return route;
   })().catch(e => {
     if (attempt === epoch) state(ctx, id, { state: "error", error: errMsg(e) });
@@ -344,6 +365,9 @@ function connect(ctx: ModuleContext, id: string): Promise<CloudDaemonConnection>
   dialing.set(id, pending);
   return pending;
 }
+
+/** Desktop-only: host device approval is a trusted user action, never a service-to-service API. */
+const panelOnly = (meta: CallMeta) => { if (meta?.caller !== "cloud-panel") throw new Error("Only the Cloud panel may manage web devices"); };
 
 /** Host-owned browser devices: the Cloud server's list only decides who may try to connect. */
 async function hostDaemon<T>(ctx: ModuleContext, hostId: unknown, op: string, args: object = {}): Promise<T> {
@@ -354,7 +378,8 @@ async function hostDaemon<T>(ctx: ModuleContext, hostId: unknown, op: string, ar
 }
 const webKey = (value: unknown) => {
   const key = typeof value === "string" ? value.trim().slice(0, 256) : "";
-  if (!key || !/^[A-Za-z0-9+/=_-]{1,256}$/.test(key)) throw new Error("Invalid browser key.");
+  // The host stores X25519 public keys as 64 lowercase hex characters; validate before the daemon call.
+  if (!/^[0-9a-fA-F]{64}$/.test(key)) throw new Error("Invalid browser key.");
   return key;
 };
 const webName = (value: unknown) => {
@@ -364,7 +389,7 @@ const webName = (value: unknown) => {
 };
 const webCode = (value: unknown) => {
   const code = typeof value === "string" ? value.trim().toUpperCase().slice(0, 16) : "";
-  if (!code) throw new Error("Enter the approval code shown on the host.");
+  if (!/^[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(code)) throw new Error("Approval codes look like ABCD-EFGH.");
   return code;
 };
 
@@ -373,15 +398,7 @@ async function prepareProject(ctx: ModuleContext, projectId: string) {
   if (!project) throw new Error("Cloud project not found.");
   const attempt = epoch;
   const route = await connect(ctx, project.hostId);
-  try {
-    const { plugins } = await ctx.host.daemon.request(route.target, "plugins.list");
-    if (!plugins.some((plugin: { id: string; active: boolean }) => plugin.id === "cloud-activity" && plugin.active)) {
-      const pushed = await ctx.host.daemon.request(route.target, "plugins.push", { id: "cloud-activity" });
-      if (!pushed.active) throw new Error(pushed.error || "Cloud activity module did not activate");
-    }
-  } catch (e) {
-    ctx.log.warn("Could not enable Cloud activity: " + errMsg(e));
-  }
+  await ensureCloudModules(ctx, project.hostId, route);
   if (attempt !== epoch || inactive || routes.get(project.hostId) !== route) {
     throw new Error("The Cloud session changed while opening the project.");
   }
@@ -496,22 +513,29 @@ const mod: AppModule = {
     async denyEnrollment(ctx, a) { await request(ctx, "/api/enrol/deny", "POST", { userCode: a.userCode }); changed(ctx); },
     // Web devices are approved, listed and revoked on the host, not on the Cloud server.
     /** The host's list carries both approved and pending keys; neither is trusted from Cloud. */
-    webDevices: (ctx, a) => hostDaemon<{ devices: WebDevice[]; pending: WebPending[]; allowApprovalsFromWeb: boolean }>(ctx, a.hostId, "cloud.browser.list"),
-    webPending: async (ctx, a) => {
+    webDevices: (ctx, a, meta) => { panelOnly(meta); return hostDaemon<{ devices: WebDevice[]; pending: WebPending[]; allowApprovalsFromWeb: boolean }>(ctx, a.hostId, "cloud.browser.list"); },
+    webPending: async (ctx, a, meta) => {
+      panelOnly(meta);
       const result = await hostDaemon<{ pending?: WebPending[] }>(ctx, a.hostId, "cloud.browser.list");
       return { pending: Array.isArray(result?.pending) ? result.pending : [] };
     },
-    webAudit: (ctx, a) => hostDaemon<{ entries: WebAudit[] }>(ctx, a.hostId, "cloud.browser.audit", {
-      limit: Math.min(Math.max(Number(a?.limit) || 40, 1), 100),
-    }),
-    webSetting: (ctx, a) => hostDaemon<WebSetting>(ctx, a.hostId, "cloud.browser.setting"),
-    async setWebSetting(ctx, a) {
+    webAudit: (ctx, a, meta) => {
+      panelOnly(meta);
+      return hostDaemon<{ entries: WebAudit[] }>(ctx, a.hostId, "cloud.browser.audit", {
+        limit: Math.min(Math.max(Number(a?.limit) || 40, 1), 100),
+      });
+    },
+    webSetting: (ctx, a, meta) => { panelOnly(meta); return hostDaemon<WebSetting>(ctx, a.hostId, "cloud.browser.setting"); },
+    async setWebSetting(ctx, a, meta) {
+      panelOnly(meta);
       return hostDaemon<WebSetting>(ctx, a.hostId, "cloud.browser.setting", { allowApprovalsFromWeb: a.allowApprovalsFromWeb !== false });
     },
-    async approveWebDevice(ctx, a) {
+    async approveWebDevice(ctx, a, meta) {
+      panelOnly(meta);
       return hostDaemon(ctx, a.hostId, "cloud.browser.approve", { publicKey: webKey(a.publicKey), name: webName(a.name), code: webCode(a.code) });
     },
-    async revokeWebDevice(ctx, a) {
+    async revokeWebDevice(ctx, a, meta) {
+      panelOnly(meta);
       return hostDaemon(ctx, a.hostId, "cloud.browser.revoke", { publicKey: webKey(a.publicKey) });
     },
     async target(ctx, a, meta) {
