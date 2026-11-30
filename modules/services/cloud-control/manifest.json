@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "id": "cloud-control",
+  "name": "Cloud control",
+  "kind": "service",
+  "entry": "src/index.ts",
+  "moduleApiVersion": 1,
+  "dependencies": [],
+  "capabilities": [],
+  "runsOn": "either",
+  "stateVersion": 1,
+  "description": "Allowlisted, bounded view and control of agents and workflow runs for Hato Cloud browser devices; runs in hatod so the Rust host decides which calls reach it.",
+  "calls": [
+    "agent-runner",
+    "workflow-runner"
+  ],
+  "author": "Hato contributors",
+  "version": "0.1.0",
+  "pluginPackage": "cloud",
+  "pluginType": "Connectivity"
+}

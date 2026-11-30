@@ -828,7 +828,8 @@
       "modules": [
         "cloud",
         "cloud-panel",
-        "cloud-activity"
+        "cloud-activity",
+        "cloud-control"
       ],
       "artifacts": [
         {

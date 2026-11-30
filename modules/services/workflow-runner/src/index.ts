@@ -22,6 +22,9 @@ let db: Handle;
 const now = () => new Date().toISOString();
 const GATEWAY = new Set(["daemon-client", "workflows"]);
 const gateway = (meta: any) => { if (!GATEWAY.has(meta?.caller)) throw new Error("Only the Hato workflow gateway may call this method"); };
+// cloud-control is the host's allowlisted Cloud bridge. It gets only the five run controls the
+// browser may reach, not definition edits, process control or secret writes.
+const runControl = (meta: any) => { if (meta?.caller !== "cloud-control") gateway(meta); };
 
 // ---------------------------------------------------------------- persistence
 
@@ -376,14 +379,14 @@ const mod: AppModule = {
       const offset = Math.max(0, Number(a.offset) || 0), limit = Math.min(Math.max(Number(a.limit) || 64_000, 1), 200_000);
       return { text: out.slice(offset, offset + limit), total: out.length };
     },
-    async cancel(_ctx, a, meta) { gateway(meta); const x = await execFor(String(a.id)); await cancel(x); return summary(x.run); },
-    async answer(_ctx, a, meta) { gateway(meta); const x = await execFor(String(a.runId)); answer(x, String(a.blockId), String(a.pauseId), String(a.answer ?? "")); return null; },
+    async cancel(_ctx, a, meta) { runControl(meta); const x = await execFor(String(a.id)); await cancel(x); return summary(x.run); },
+    async answer(_ctx, a, meta) { runControl(meta); const x = await execFor(String(a.runId)); answer(x, String(a.blockId), String(a.pauseId), String(a.answer ?? "")); return null; },
     async sendText(_ctx, a, meta) {
-      gateway(meta);
+      runControl(meta);
       return sendText(await execFor(String(a.runId)), String(a.blockId), String(a.text ?? ""));
     },
     async chat(_ctx, a, meta) {
-      gateway(meta);
+      runControl(meta);
       const text = String(a.text || "").trim(); if (!text) throw new Error("Message is empty");
       return chat(await execFor(String(a.runId)), String(a.blockId), text);
     },
@@ -420,7 +423,7 @@ const mod: AppModule = {
       return null;
     },
     /** A card action chosen on the desktop or in Hato Cloud (`via: "cloud"` is checked against the block's cloud setting). */
-    async blockAction(_ctx, a, meta) { gateway(meta); return blockAction(await execFor(String(a.runId)), String(a.blockId), String(a.actionId), a.value, a.via === "cloud"); },
+    async blockAction(_ctx, a, meta) { runControl(meta); return blockAction(await execFor(String(a.runId)), String(a.blockId), String(a.actionId), a.value, a.via === "cloud"); },
     async cancelBlock(_ctx, a, meta) { gateway(meta); const x = execs.get(String(a.runId)); return { cancelled: !!x && cancelPluginBlock(x, String(a.blockId)) }; },
     // Called by plugins (the caller must own the block type): live card, log, questions, trigger events.
     blockUpdate: async (_ctx, a, meta) => blockUpdate(meta, a),

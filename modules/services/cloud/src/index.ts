@@ -8,6 +8,10 @@ type Host = { id: string; name: string; publicKey: string; fingerprint: string; 
 type Project = { id: string; hostId: string; name: string; path: string };
 type ConnectionState = { state: "idle" | "connecting" | "connected" | "reconnecting" | "error"; error?: string };
 type Task = { label: string; step?: string };
+type WebDevice = { publicKey: string; fingerprint?: string; name?: string; approvedAt?: string; approvedBy?: string };
+type WebPending = { publicKey: string; name?: string; code: string; fingerprint?: string };
+type WebAudit = { at?: string | number; time?: string | number; deviceFingerprint?: string; fingerprint?: string; method?: string; outcome?: string };
+type WebSetting = { allowApprovalsFromWeb: boolean };
 type PresenceStream = { handle: Handle; subscription?: StreamSubscription };
 type SignInFlow = { cancelled: boolean; finish?: () => void; done?: Promise<void> };
 
@@ -341,6 +345,29 @@ function connect(ctx: ModuleContext, id: string): Promise<CloudDaemonConnection>
   return pending;
 }
 
+/** Host-owned browser devices: the Cloud server's list only decides who may try to connect. */
+async function hostDaemon<T>(ctx: ModuleContext, hostId: unknown, op: string, args: object = {}): Promise<T> {
+  const id = typeof hostId === "string" ? hostId.slice(0, 120) : "";
+  if (!id) throw new Error("Choose a host first.");
+  const route = await connect(ctx, id);
+  return ctx.host.daemon.request<T>(route.target, op, args);
+}
+const webKey = (value: unknown) => {
+  const key = typeof value === "string" ? value.trim().slice(0, 256) : "";
+  if (!key || !/^[A-Za-z0-9+/=_-]{1,256}$/.test(key)) throw new Error("Invalid browser key.");
+  return key;
+};
+const webName = (value: unknown) => {
+  const name = typeof value === "string" ? value.trim().slice(0, 120) : "";
+  if (!name) throw new Error("Enter a name for the browser.");
+  return name;
+};
+const webCode = (value: unknown) => {
+  const code = typeof value === "string" ? value.trim().toUpperCase().slice(0, 16) : "";
+  if (!code) throw new Error("Enter the approval code shown on the host.");
+  return code;
+};
+
 async function prepareProject(ctx: ModuleContext, projectId: string) {
   const project = all.projects.find(p => p.id === projectId);
   if (!project) throw new Error("Cloud project not found.");
@@ -467,6 +494,26 @@ const mod: AppModule = {
     pendingEnrollment: (ctx, a) => request(ctx, "/api/enrol/pending/" + encodeURIComponent(a.userCode)),
     async approveEnrollment(ctx, a) { await request(ctx, "/api/enrol/approve", "POST", { userCode: a.userCode }); await refresh(ctx); },
     async denyEnrollment(ctx, a) { await request(ctx, "/api/enrol/deny", "POST", { userCode: a.userCode }); changed(ctx); },
+    // Web devices are approved, listed and revoked on the host, not on the Cloud server.
+    /** The host's list carries both approved and pending keys; neither is trusted from Cloud. */
+    webDevices: (ctx, a) => hostDaemon<{ devices: WebDevice[]; pending: WebPending[]; allowApprovalsFromWeb: boolean }>(ctx, a.hostId, "cloud.browser.list"),
+    webPending: async (ctx, a) => {
+      const result = await hostDaemon<{ pending?: WebPending[] }>(ctx, a.hostId, "cloud.browser.list");
+      return { pending: Array.isArray(result?.pending) ? result.pending : [] };
+    },
+    webAudit: (ctx, a) => hostDaemon<{ entries: WebAudit[] }>(ctx, a.hostId, "cloud.browser.audit", {
+      limit: Math.min(Math.max(Number(a?.limit) || 40, 1), 100),
+    }),
+    webSetting: (ctx, a) => hostDaemon<WebSetting>(ctx, a.hostId, "cloud.browser.setting"),
+    async setWebSetting(ctx, a) {
+      return hostDaemon<WebSetting>(ctx, a.hostId, "cloud.browser.setting", { allowApprovalsFromWeb: a.allowApprovalsFromWeb !== false });
+    },
+    async approveWebDevice(ctx, a) {
+      return hostDaemon(ctx, a.hostId, "cloud.browser.approve", { publicKey: webKey(a.publicKey), name: webName(a.name), code: webCode(a.code) });
+    },
+    async revokeWebDevice(ctx, a) {
+      return hostDaemon(ctx, a.hostId, "cloud.browser.revoke", { publicKey: webKey(a.publicKey) });
+    },
     async target(ctx, a, meta) {
       if (!serviceRecipients.has(meta.caller)) throw new Error("Cloud daemon routes are available to workspace services only.");
       const id = String(a.hostId || "");

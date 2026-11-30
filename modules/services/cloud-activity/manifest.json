@@ -9,9 +9,10 @@
   "capabilities": [],
   "runsOn": "workspace",
   "stateVersion": 1,
-  "description": "Summarises agent activity on this machine as allowlisted metadata for the Hato Cloud overview. Never exports prompts, output or file contents.",
+  "description": "Summarises agent sessions and workflow runs as allowlisted metadata for the Hato Cloud overview. Never exports prompts, transcripts, questions, card content, output or file contents.",
   "calls": [
-    "agent-runner"
+    "agent-runner",
+    "workflow-runner"
   ],
   "author": "Hato contributors",
   "version": "0.1.0",

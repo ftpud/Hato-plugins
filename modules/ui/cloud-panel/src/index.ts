@@ -27,6 +27,10 @@ interface Host { id: string; name: string; os: string; version: string; online: 
 interface Project { id: string; hostId: string; name: string; path: string }
 type ConnState = "idle" | "connecting" | "connected" | "reconnecting" | "error";
 interface Pending { userCode: string; name: string; os: string; version: string; fingerprint: string; expiresAt: string }
+interface WebDevice { publicKey: string; fingerprint?: string; name?: string; approvedAt?: string | number; approvedBy?: string }
+interface WebPending { publicKey: string; name?: string; code: string; fingerprint?: string }
+interface WebAudit { at?: string | number; time?: string | number; deviceFingerprint?: string; fingerprint?: string; method?: string; outcome?: string }
+interface WebInfo { devices: WebDevice[]; pending: WebPending[]; audit: WebAudit[]; allowApprovals: boolean; loading: boolean; error: string | null }
 
 const SERVICE = "cloud";
 const DEFAULT_SERVER = "https://cloud-dev.hatopad.dev";
@@ -53,6 +57,37 @@ let projectPath = "";
 let projectName = "";
 let projectNameTouched = false;
 const collapsed = new Set<string>();
+const webOpen = new Set<string>();
+const web = new Map<string, WebInfo>();
+const webLoading = new Set<string>();
+
+/** Approved and pending browser keys live on the host; the Cloud list only gates the connection. */
+async function loadWeb(ctx: ModuleContext, hostId: string) {
+  if (webLoading.has(hostId)) return;
+  webLoading.add(hostId);
+  web.set(hostId, { devices: [], pending: [], audit: [], allowApprovals: true, loading: true, error: null });
+  ctx.ui.invalidate();
+  try {
+    const [devices, audit, setting] = await Promise.all([
+      ctx.modules.call<any>(SERVICE, "webDevices", { hostId }),
+      ctx.modules.call<any>(SERVICE, "webAudit", { hostId, limit: 12 }),
+      ctx.modules.call<any>(SERVICE, "webSetting", { hostId }),
+    ]);
+    web.set(hostId, {
+      devices: Array.isArray(devices?.devices) ? devices.devices : [],
+      pending: Array.isArray(devices?.pending) ? devices.pending : [],
+      audit: Array.isArray(audit?.entries) ? audit.entries : [],
+      allowApprovals: (devices?.allowApprovalsFromWeb ?? setting?.allowApprovalsFromWeb) !== false,
+      loading: false, error: null,
+    });
+  } catch {
+    // Never surface host error text: it may contain a path, a key or a payload.
+    web.set(hostId, { devices: [], pending: [], audit: [], allowApprovals: true, loading: false, error: "Could not read browser devices from this host." });
+  } finally {
+    webLoading.delete(hostId);
+    ctx.ui.invalidate();
+  }
+}
 
 async function refresh(ctx: ModuleContext) {
   try {
@@ -62,7 +97,8 @@ async function refresh(ctx: ModuleContext) {
       hosts = (inv?.hosts ?? []).slice().sort((a: Host, b: Host) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
       projects = (inv?.projects ?? []).slice().sort((a: Project, b: Project) => a.name.localeCompare(b.name));
       conns = (await ctx.modules.call(SERVICE, "connections", {})) ?? {};
-    } else { hosts = []; projects = []; conns = {}; }
+    } else { hosts = []; projects = []; conns = {}; web.clear(); }
+    for (const id of webOpen) if (hosts.some(h => h.id === id)) void loadWeb(ctx, id);
     error = null;
   } catch (e) { error = errMsg(e); }
   loaded = true;
@@ -99,9 +135,11 @@ const OS: Record<string, string> = { linux: "Linux", macos: "macOS", windows: "W
 const host = (s: string) => s.replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
 const groups = (fp: string) => (fp.match(/.{1,4}/g) ?? []).join(" ");
 
-function ago(iso: string | null) {
-  if (!iso) return "never";
-  const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
+function ago(value: string | number | null) {
+  if (value === null || value === undefined || value === "") return "never";
+  // Host device records use epoch milliseconds; older host inventory uses ISO strings.
+  const at = typeof value === "number" ? (value < 1e12 ? value * 1000 : value) : Date.parse(value);
+  const s = Math.round((Date.now() - at) / 1000);
   if (!Number.isFinite(s)) return "unknown";
   if (s < 60) return "just now";
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
@@ -194,6 +232,52 @@ function addProjectForm(h: Host): UiNode {
   ] };
 }
 
+const webPayload = (value: unknown) => {
+  if (value && typeof value === "object") return value as Record<string, unknown>;
+  try { const parsed = JSON.parse(String(value ?? "")); return parsed && typeof parsed === "object" ? parsed : {}; } catch { return {}; }
+};
+const auditTime = (entry: WebAudit) => entry.at ?? entry.time;
+
+function webSection(h: Host): UiNode {
+  const open = webOpen.has(h.id);
+  const kids: UiNode[] = [heading("web-h", "BROWSER DEVICES", [
+    iconBtn("web-toggle", open ? uiIcons.collapse : uiIcons.globe, open ? "Hide browser devices" : "Show browser devices", "toggleWeb", { value: h.id }),
+  ])];
+  if (!open) return { type: "column", key: `web:${h.id}`, gap: 6, children: kids };
+  const info = web.get(h.id);
+  if (!info) {
+    kids.push({ type: "button", key: "web-load", text: "Load browser devices", action: "loadWeb", value: h.id, small: true, variant: "ghost", disabled: !!busy } as UiNode);
+    return { type: "column", key: `web:${h.id}`, gap: 6, children: kids };
+  }
+  if (info.loading) kids.push({ type: "progress", key: "web-loading", indeterminate: true, label: "Reading this host…" });
+  if (info.error) kids.push({ type: "status", key: "web-err", level: "warn", text: info.error });
+  kids.push({ type: "toggle", key: "web-approvals", label: "Allow approvals from the web", checked: info.allowApprovals, action: "webApprovals", value: h.id, disabled: !!busy } as UiNode);
+  if (info.pending.length) {
+    kids.push(muted("web-pending-h", "Waiting for approval on this host"));
+    for (const p of info.pending) kids.push({ type: "column", key: `wp:${p.publicKey}`, gap: 2, style: softCard, children: [
+      { type: "label", key: "code", text: String(p.code ?? "").slice(0, 16), size: "md", weight: "bold", mono: true, selectable: true },
+      label("name", String(p.name ?? "Browser").slice(0, 80)),
+      muted("fp", groups(String(p.fingerprint ?? ""))),
+      { type: "button", key: "approve", text: "Approve", iconSvg: uiIcons.check, action: "approveWeb", value: JSON.stringify({ hostId: h.id, publicKey: p.publicKey, name: p.name, code: p.code }), small: true, variant: "primary", disabled: !!busy } as UiNode,
+    ] });
+  }
+  kids.push(muted("web-approved-h", info.devices.length ? `Approved browsers · ${info.devices.length}` : "No approved browsers"));
+  for (const d of info.devices) kids.push({ type: "row", key: `wd:${d.publicKey}`, gap: 6, align: "center", padding: 2, children: [
+    { type: "column", key: "t", grow: true, gap: 0, children: [
+      { type: "label", key: "n", text: String(d.name ?? "Browser").slice(0, 80), size: "sm", weight: "medium" },
+      muted("fp", `${groups(String(d.fingerprint ?? ""))} · approved ${ago(d.approvedAt ?? null)}`),
+    ] },
+    iconBtn("revoke", uiIcons.trash, "Revoke this browser and close its channels", "revokeWeb",
+      { value: JSON.stringify({ hostId: h.id, publicKey: d.publicKey }) }),
+  ] });
+  if (info.audit.length) {
+    kids.push(heading("audit-h", "AUDIT LOG"));
+    for (const entry of info.audit.slice(0, 12)) kids.push(muted(`audit:${String(auditTime(entry) ?? "")}:${String(entry.method ?? "")}`,
+      `${ago(auditTime(entry) ?? null)} · ${String(entry.method ?? "control")} · ${String(entry.outcome ?? "")} · ${groups(String(entry.deviceFingerprint ?? entry.fingerprint ?? ""))}`));
+  }
+  return { type: "column", key: `web:${h.id}`, gap: 6, children: kids };
+}
+
 function hostCard(h: Host): UiNode {
   const mine = projects.filter((p) => p.hostId === h.id);
   const open = !collapsed.has(h.id);
@@ -217,6 +301,7 @@ function hostCard(h: Host): UiNode {
     else if (addProjectFor !== h.id) kids.push(muted("none", "No projects yet. Add a folder on this machine to open it here."));
     if (addProjectFor === h.id) kids.push(addProjectForm(h));
     else kids.push({ type: "button", key: "add", text: "Add project", iconSvg: uiIcons.plus, action: "addProject", value: h.id, small: true, variant: "ghost", disabled: !!busy } as UiNode);
+    kids.push(webSection(h));
   }
   return { type: "column", key: `h:${h.id}`, gap: 6, style: card, children: kids };
 }
@@ -345,7 +430,39 @@ const mod: AppModule = {
       case "toggleHost": {
         const id = String(ev.value);
         if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id);
+        if (!collapsed.has(id)) void loadWeb(ctx, id);
         ctx.ui.invalidate(); return;
+      }
+      case "toggleWeb": {
+        const id = String(ev.value);
+        if (webOpen.has(id)) webOpen.delete(id); else webOpen.add(id);
+        if (webOpen.has(id)) void loadWeb(ctx, id);
+        ctx.ui.invalidate(); return;
+      }
+      case "loadWeb": return run(ctx, "Reading browser devices…", () => loadWeb(ctx, String(ev.value)));
+      case "webApprovals": {
+        const hostId = String(ev.value);
+        const current = web.get(hostId)?.allowApprovals !== false;
+        return run(ctx, "Saving this setting…", async () => {
+          await ctx.modules.call(SERVICE, "setWebSetting", { hostId, allowApprovalsFromWeb: !current });
+          await loadWeb(ctx, hostId);
+        });
+      }
+      case "approveWeb": {
+        const p = webPayload(ev.value);
+        if (!p.hostId || !p.publicKey || !p.code) return;
+        return run(ctx, "Approving browser…", async () => {
+          await ctx.modules.call(SERVICE, "approveWebDevice", { hostId: p.hostId, publicKey: p.publicKey, name: p.name, code: p.code });
+          await loadWeb(ctx, String(p.hostId));
+        });
+      }
+      case "revokeWeb": {
+        const p = webPayload(ev.value);
+        if (!p.hostId || !p.publicKey) return;
+        return run(ctx, "Revoking browser…", async () => {
+          await ctx.modules.call(SERVICE, "revokeWebDevice", { hostId: p.hostId, publicKey: p.publicKey });
+          await loadWeb(ctx, String(p.hostId));
+        });
       }
       case "openProject": return run(ctx, "Connecting through Hato Cloud…", () => ctx.modules.call(SERVICE, "openProject", { projectId: String(ev.value) }, { timeoutMs: 120000 }));
       case "addProject": addProjectFor = String(ev.value); projectPath = ""; projectName = ""; projectNameTouched = false; ctx.ui.invalidate(); return;
