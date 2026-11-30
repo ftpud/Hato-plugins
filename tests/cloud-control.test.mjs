@@ -129,12 +129,12 @@ test("blockAction checks the manifest and forwards via cloud", async () => {
 });
 
 test("runs send routes to chatbox or text input and host.info keeps only metadata", async () => {
-  const ctx = fakeCtx({ "workflow-runner:chat": null, "workflow-runner:sendText": null, "persistence:settings.get": false });
+  const ctx = fakeCtx({ "workflow-runner:chat": null, "workflow-runner:sendText": null });
   await mod.methods["runs.send"](ctx, { runId: "run-1", blockId: "b", text: "hello" }, meta);
   assert.equal(ctx.seen.at(-1).method, "chat");
   await mod.methods["runs.send"](ctx, { runId: "run-1", blockId: "b", text: "hello", kind: "text" }, meta);
   assert.equal(ctx.seen.at(-1).method, "sendText");
-  const info = await mod.methods["host.info"](ctx, { deviceFingerprint: "abc" }, meta);
+  const info = await mod.methods["host.info"](ctx, { deviceFingerprint: "abc", allowApprovalsFromWeb: false }, meta);
   assert.equal(info.settings.allowApprovalsFromWeb, false);
   assert.equal(info.device.fingerprint, "abc");
 });

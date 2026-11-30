@@ -34,15 +34,13 @@ const mod: AppModule = {
   methods: {
     health: () => ({ ok: true, sessions: true, runs: true, pluginLevels: true, credentials: false }),
 
-    /** Browser/host identity for the control channel. Free-form host data is never invented here. */
-    async "host.info"(ctx, a, meta) {
+    /** Browser/host identity for the control channel. Free-form host data is never invented here.
+     *  The Rust handler passes its authoritative web-approval setting; permission actions are
+     *  still gated there, so a stale display default cannot widen access. */
+    "host.info"(ctx, a, meta) {
       caller(meta);
       const info = ctx.host.env.info() as any;
-      let allowApprovalsFromWeb = true;
-      try {
-        const setting = await call<any>(ctx, "persistence", "settings.get", { key: "cloud.allowApprovalsFromWeb" });
-        if (typeof setting === "boolean") allowApprovalsFromWeb = setting;
-      } catch { /* an older host without this setting keeps the documented default */ }
+      const allowApprovalsFromWeb = typeof a?.allowApprovalsFromWeb === "boolean" ? a.allowApprovalsFromWeb : true;
       return {
         host: {
           id: String(info?.machineId ?? info?.dataDir ?? "").slice(0, 120),
