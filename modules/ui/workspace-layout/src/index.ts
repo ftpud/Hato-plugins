@@ -170,6 +170,7 @@ async function openFromRail(ctx: ModuleContext, target: string) {
     else if (target === "plugins") await ctx.modules.call("settings", "open", { category: "plugins" });
     else if (target === "modules") { if (!showModules) { showModules = true; diag = null; deferredSwaps = {}; await loadModules(ctx); loadUpdates(ctx, true); } }
     else if (target === "layout") showLayout = true;
+    else if (target === "appUpdate") await ctx.modules.call("app-updates", "openRelease");
   } catch (e) { ctx.log.warn("open from rail", target, errMsg(e)); }
   ctx.ui.invalidate();
 }
