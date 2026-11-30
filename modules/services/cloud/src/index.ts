@@ -382,11 +382,6 @@ const webKey = (value: unknown) => {
   if (!/^[0-9a-fA-F]{64}$/.test(key)) throw new Error("Invalid browser key.");
   return key;
 };
-const webName = (value: unknown) => {
-  const name = typeof value === "string" ? value.trim().slice(0, 120) : "";
-  if (!name) throw new Error("Enter a name for the browser.");
-  return name;
-};
 const webCode = (value: unknown) => {
   const code = typeof value === "string" ? value.trim().toUpperCase().slice(0, 16) : "";
   if (!/^[0-9A-Z]{4}-[0-9A-Z]{4}$/.test(code)) throw new Error("Approval codes look like ABCD-EFGH.");
@@ -556,7 +551,11 @@ const mod: AppModule = {
     },
     async approveWebDevice(ctx, a, meta) {
       panelOnly(meta);
-      return hostDaemon(ctx, a.hostId, "cloud.browser.approve", { publicKey: webKey(a.publicKey), name: webName(a.name), code: webCode(a.code) });
+      // The code alone is enough: the host resolves it with its own Cloud credential. A key from
+      // the list is passed along so the host refuses a code that now names a different browser.
+      return hostDaemon(ctx, a.hostId, "cloud.browser.approve", {
+        code: webCode(a.code), ...(a.publicKey === undefined ? {} : { publicKey: webKey(a.publicKey) }),
+      });
     },
     async revokeWebDevice(ctx, a, meta) {
       panelOnly(meta);

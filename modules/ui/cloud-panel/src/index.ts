@@ -57,7 +57,9 @@ let projectPath = "";
 let projectName = "";
 let projectNameTouched = false;
 const collapsed = new Set<string>();
-const webOpen = new Set<string>();
+/** Browser device sections are open unless the user collapsed them. */
+const webClosed = new Set<string>();
+const webCodes = new Map<string, string>();
 const web = new Map<string, WebInfo>();
 const webLoading = new Set<string>();
 
@@ -80,9 +82,12 @@ async function loadWeb(ctx: ModuleContext, hostId: string) {
       allowApprovals: (devices?.allowApprovalsFromWeb ?? setting?.allowApprovalsFromWeb) !== false,
       loading: false, error: null,
     });
-  } catch {
+  } catch (e) {
     // Never surface host error text: it may contain a path, a key or a payload.
-    web.set(hostId, { devices: [], pending: [], audit: [], allowApprovals: true, loading: false, error: "Could not read browser devices from this host." });
+    const text = errMsg(e);
+    const reason = /not available to modules/i.test(text) ? " This Hato desktop build is too old."
+      : /unknown daemon op/i.test(text) ? " The host's hatod is too old; update it." : "";
+    web.set(hostId, { devices: [], pending: [], audit: [], allowApprovals: true, loading: false, error: "Could not read browser devices from this host." + reason });
   } finally {
     webLoading.delete(hostId);
     ctx.ui.invalidate();
@@ -98,7 +103,8 @@ async function refresh(ctx: ModuleContext) {
       projects = (inv?.projects ?? []).slice().sort((a: Project, b: Project) => a.name.localeCompare(b.name));
       conns = (await ctx.modules.call(SERVICE, "connections", {})) ?? {};
     } else { hosts = []; projects = []; conns = {}; web.clear(); }
-    for (const id of webOpen) if (hosts.some(h => h.id === id)) void loadWeb(ctx, id);
+    // Only hosts whose browser list was already read are refreshed; reading connects to the host.
+    for (const id of [...web.keys()]) if (hosts.some(h => h.id === id)) void loadWeb(ctx, id);
     error = null;
   } catch (e) { error = errMsg(e); }
   loaded = true;
@@ -239,11 +245,20 @@ const webPayload = (value: unknown) => {
 const auditTime = (entry: WebAudit) => entry.at ?? entry.time;
 
 function webSection(h: Host): UiNode {
-  const open = webOpen.has(h.id);
+  const open = !webClosed.has(h.id);
   const kids: UiNode[] = [heading("web-h", "BROWSER DEVICES", [
     iconBtn("web-toggle", open ? uiIcons.collapse : uiIcons.globe, open ? "Hide browser devices" : "Show browser devices", "toggleWeb", { value: h.id }),
   ])];
   if (!open) return { type: "column", key: `web:${h.id}`, gap: 6, children: kids };
+  // The code shown on the browser's "Browsers" page. The host resolves it with its own Cloud
+  // credential, so the approval needs no list from the Cloud.
+  const code = webCodes.get(h.id) ?? "";
+  kids.push(muted("web-code-hint", "To approve a browser, enter the code shown on its Browsers page."));
+  kids.push({ type: "row", key: "web-code", gap: 6, align: "center", children: [
+    { type: "textInput", key: `webCode:${h.id}`, value: code, placeholder: "ABCD-EFGH", changeAction: "webCodeInput", submitAction: "approveWebCode", grow: true } as UiNode,
+    { type: "button", key: "web-code-go", text: "Approve browser", iconSvg: uiIcons.check, action: "approveWebCode", value: h.id, small: true, variant: "primary",
+      disabled: !!busy || normaliseCode(code) === null } as UiNode,
+  ] });
   const info = web.get(h.id);
   if (!info) {
     kids.push({ type: "button", key: "web-load", text: "Load browser devices", action: "loadWeb", value: h.id, small: true, variant: "ghost", disabled: !!busy } as UiNode);
@@ -364,6 +379,18 @@ function addHostSection(): UiNode {
   return { type: "column", key: "add-host", gap: 6, children: kids };
 }
 
+/** Host approval errors are fixed strings; anything else is reported generically so host error
+ *  text (paths, keys) never reaches the panel. */
+function webApprovalError(text: string) {
+  if (/already approved/i.test(text)) return "This browser is already approved on this host.";
+  if (/belongs to another browser/i.test(text)) return "That code now belongs to a different browser. Refresh the code in the browser.";
+  if (/unknown or expired|could not resolve|HTTP 404/i.test(text)) return "No browser waits with this code. Check the code on the browser's Browsers page.";
+  if (/device limit/i.test(text)) return "This host already has the maximum number of approved browsers.";
+  if (/not available to modules/i.test(text)) return "This Hato desktop build is too old for browser approval. Update Hato and try again.";
+  if (/unknown daemon op/i.test(text)) return "This host's hatod is too old for browser control. Update it and try again.";
+  return "Could not approve this browser on the host.";
+}
+
 function normaliseCode(value: string) {
   const c = value.toUpperCase().replace(/[^0-9A-Z]/g, "");
   if (c.length !== 8) return null;
@@ -435,9 +462,25 @@ const mod: AppModule = {
       }
       case "toggleWeb": {
         const id = String(ev.value);
-        if (webOpen.has(id)) webOpen.delete(id); else webOpen.add(id);
-        if (webOpen.has(id)) void loadWeb(ctx, id);
+        if (webClosed.has(id)) webClosed.delete(id); else webClosed.add(id);
+        if (!webClosed.has(id) && !web.has(id)) void loadWeb(ctx, id);
         ctx.ui.invalidate(); return;
+      }
+      case "webCodeInput": {
+        const id = ev.key.startsWith("webCode:") ? ev.key.slice("webCode:".length) : "";
+        if (id) webCodes.set(id, String(ev.value ?? inputs[ev.key] ?? "").toUpperCase());
+        ctx.ui.invalidate(); return;
+      }
+      case "approveWebCode": {
+        const hostId = ev.key.startsWith("webCode:") ? ev.key.slice("webCode:".length) : String(ev.value ?? "");
+        const code = normaliseCode(String(inputs[`webCode:${hostId}`] ?? webCodes.get(hostId) ?? ""));
+        if (!hostId || !code) { error = "Approval codes look like ABCD-EFGH."; ctx.ui.invalidate(); return; }
+        return run(ctx, "Approving browser on this host…", async () => {
+          try { await ctx.modules.call(SERVICE, "approveWebDevice", { hostId, code }, { timeoutMs: 60000 }); }
+          catch (e) { throw new Error(webApprovalError(errMsg(e))); }
+          webCodes.delete(hostId);
+          await loadWeb(ctx, hostId);
+        });
       }
       case "loadWeb": return run(ctx, "Reading browser devices…", () => loadWeb(ctx, String(ev.value)));
       case "webApprovals": {
