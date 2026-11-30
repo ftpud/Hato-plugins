@@ -31,7 +31,7 @@ export const S = {
   selection: null as Selection, mode: "follow" as WorkflowEdgeType,
   /** Plugin blocks: secret keys stored per workflow and block; a pending card confirmation; typed card action text. */
   secretKeys: new Map<string, Record<string, string[]>>(), cardConfirm: null as string | null, cardTexts: new Map<string, string>(),
-  addMenuOpen: false, addFilter: "", designerOpen: false, designerInline: false, designerSize: { width: 1280, height: 820 }, askText: "",
+  addMenuOpen: false, addFilter: "", modelPicker: null as string | null, modelFilter: "", designerOpen: false, designerInline: false, designerSize: { width: 1280, height: 820 }, askText: "",
   // chrome
   importText: "", importOpen: false, libOpen: false, libEntries: [] as { id: string; name: string; description: string; revision: number; fileCount?: number }[], error: null as string | null, notice: null as string | null, busy: false,
   confirm: null as { kind: "workflow" | "run" | "block"; id: string; wf?: string } | null,

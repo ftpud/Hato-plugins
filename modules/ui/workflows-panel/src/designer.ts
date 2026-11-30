@@ -206,6 +206,25 @@ function addBlockMenu(): UiNode {
     ] }] } as UiNode;
 }
 
+/** Model chooser: a filtered, height-capped list, like the Add block menu. Unlike a native
+ *  select it stays usable when a provider advertises hundreds of models. */
+function modelMenu(b: WorkflowBlock, items: { value: string; label: string }[], loading: boolean): UiNode {
+  const q = S.modelFilter.trim().toLowerCase();
+  const current = items.find(o => o.value === b.model)?.label;
+  const text = loading ? "Loading models…" : current ? `${current}  ⌄` : "Provider default  ⌄";
+  const filtered = items.filter(o => !q || o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q));
+  const rows = filtered.length ? filtered.map(o => ({ type: "choice", key: `m:${b.id}:${o.value}`, text: o.label,
+    description: o.value === b.model ? "Selected" : o.value && o.value !== o.label ? o.value : undefined,
+    selected: o.value === b.model, action: "modelChoice", value: o.value } as UiNode)) : [muted("no-models", "No matching models")];
+  return { type: "dropdown", key: `model:${b.id}`, text, iconSvg: uiIcons.sparkles, variant: "ghost",
+    action: "modelPicker", open: S.modelPicker === b.id, disabled: loading || (!items.length && !b.model),
+    menuWidth: 420, maxHeight: 560, tooltip: "Choose a model · type to filter",
+    children: [{ type: "column", key: "model-menu", gap: 8, padding: 10, children: [
+      { type: "textInput", key: "model-filter", value: S.modelFilter, changeAction: "modelFilter", placeholder: "Filter models", autoFocus: true, prefixSvg: uiIcons.search } as UiNode,
+      { type: "column", key: "model-list", gap: 3, scroll: true, height: Math.min(Math.max(filtered.length * 48 + 8, 30), 420), children: rows } as UiNode,
+    ] }] } as UiNode;
+}
+
 function toolbar(): UiNode {
   const d = S.draft!, blocking = blockingIssues(S.issues).length, run = designerRun();
   return { type: "row", key: "designer-toolbar", gap: 4, padding: 6, bg: "panel", wrap: true, children: [
@@ -297,8 +316,7 @@ function blockInspector(b: WorkflowBlock): UiNode[] {
     const choices = S.providerChoices.get(choiceKey), loading = S.providerLoading.has(choiceKey);
     const options = (items: { value: string; label: string }[], selected?: string) => [{ value: "", label: "Provider default" }, ...items,
       ...(selected && !items.some(o => o.value === selected) ? [{ value: selected, label: `Saved: ${selected}` }] : [])];
-    out.push(field("model", "Model", { type: "select", key: k("model"), value: b.model || "", action: "field", disabled: loading || (!choices?.models.length && !b.model),
-      options: options(choices?.models || [], b.model), placeholder: loading ? "Loading models…" : "Provider default" } as UiNode));
+    out.push(field("model", "Model", modelMenu(b, options(choices?.models || [], b.model), loading)));
     out.push(field("reasoning", "Reasoning effort", { type: "select", key: k("reasoning"), value: b.reasoning || "", action: "field", disabled: loading || (!choices?.reasoning.length && !b.reasoning),
       options: options(choices?.reasoning || [], b.reasoning), tooltip: choices && !choices.reasoning.length ? "This provider/model does not advertise reasoning options" : "Reasoning choices reported by the selected provider and model" } as UiNode));
     out.push(btn("provider-options", loading ? "Reading provider options…" : "Refresh provider choices", "loadProviderChoices", { value: b.id, disabled: loading, iconSvg: uiIcons.refresh, variant: "ghost" }));

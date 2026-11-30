@@ -166,7 +166,8 @@ function draftState() {
 }
 function snapshot() {
   return { workspaceDrafts: [...workspaceDrafts], ...draftState(), workspaceId: S.ws?.id, selectedId: S.selectedId, draft: S.draft, revision: S.revision, dirty: S.dirty, issues: S.issues, mode: S.mode,
-    designerOpen: S.designerOpen, designerInline: S.designerInline, designerSize: S.designerSize, open: [...S.open], logOpen: [...S.logOpen], maximized: S.maximized, cardRun: [...S.cardRun], filter: S.filter };
+    designerOpen: S.designerOpen, designerInline: S.designerInline, designerSize: S.designerSize, open: [...S.open], logOpen: [...S.logOpen], maximized: S.maximized, cardRun: [...S.cardRun], filter: S.filter,
+    modelPicker: S.modelPicker, modelFilter: S.modelFilter };
 }
 
 const mod: AppModule = {
@@ -177,7 +178,8 @@ const mod: AppModule = {
     for (const [id, draft] of prev?.workspaceDrafts || []) workspaceDrafts.set(id, draft);
     if (prev && prev.workspaceId === S.ws?.id) {
       Object.assign(S, { selectedId: prev.selectedId, draft: prev.draft, revision: prev.revision, dirty: !!prev.dirty, issues: prev.issues || [], mode: prev.mode || "follow",
-        designerOpen: !!prev.designerOpen, designerInline: !!prev.designerInline, designerSize: prev.designerSize || S.designerSize, maximized: prev.maximized || null, filter: prev.filter || "" });
+        designerOpen: !!prev.designerOpen, designerInline: !!prev.designerInline, designerSize: prev.designerSize || S.designerSize, maximized: prev.maximized || null, filter: prev.filter || "",
+        modelPicker: prev.modelPicker || null, modelFilter: prev.modelFilter || "" });
       S.undo = prev.undo || []; S.redo = prev.redo || []; S.selection = prev.selection || null;
       S.logOpen = new Set(prev.logOpen || []); S.open = new Set(prev.open || []); S.cardRun = new Map(prev.cardRun || []);
     }
@@ -191,7 +193,7 @@ const mod: AppModule = {
       if (S.ws?.id) workspaceDrafts.set(S.ws.id, draftState());
       S.ws = next; S.open.clear(); S.cardRun.clear(); S.cardBlock.clear(); S.defs.clear(); S.maximized = null;
       Object.assign(S, { selectedId: null, draft: null, revision: null, dirty: false, issues: [], undo: [], redo: [], selection: null,
-        starting: null, quick: null, confirm: null, importOpen: false, libOpen: false, busy: false, designerInline: false,
+        starting: null, quick: null, confirm: null, importOpen: false, libOpen: false, busy: false, designerInline: false, modelPicker: null, modelFilter: "",
         ...(workspaceDrafts.get(next?.id) || {}) });
       S.lastSnapshot = { at: 0, field: "" };
       S.startText.clear(); S.chatDrafts.clear(); S.answers.clear();
@@ -438,13 +440,30 @@ const mod: AppModule = {
         case "mode": S.mode = value as WorkflowEdgeType; ctx.ui.invalidate(); return;
         case "addMenu": S.addMenuOpen = !!v; if (!S.addMenuOpen) S.addFilter = ""; ctx.ui.invalidate(); return;
         case "addFilter": S.addFilter = String(value || ""); ctx.ui.invalidate(); return;
+        case "modelPicker": {
+          // Native dropdowns fire their action with a boolean open state and the node key.
+          const id = key.startsWith("model:") ? key.slice(6) : S.modelPicker;
+          S.modelPicker = v === true && id ? id : null; S.modelFilter = ""; ctx.ui.invalidate(); return;
+        }
+        case "modelFilter": S.modelFilter = String(value || ""); ctx.ui.invalidate(); return;
+        case "modelChoice": {
+          // The choice key carries the block id: the popover's close event may arrive first.
+          const rest = key.startsWith("m:") ? key.slice(2) : "";
+          const cut = rest.indexOf(":");
+          const id = cut > 0 ? rest.slice(0, cut) : S.modelPicker;
+          const b = id ? block(id) : null; if (!b) return;
+          mutate(() => { setField(b, "model", String(value || "")); delete b.reasoning; }, `${b.id}:model`);
+          S.modelPicker = null; S.modelFilter = "";
+          await loadProviderChoices(ctx, b.id);
+          ctx.ui.invalidate(); return;
+        }
         case "addBlock": if (value) addBlock(value); S.addMenuOpen = false; S.addFilter = ""; ctx.ui.invalidate(); if (S.selection?.kind === "block") await loadProviderChoices(ctx, S.selection.id); return;
         case "moveBlock": { const b = block(v?.key); if (!b) return; const x = Math.max(0, Math.round(v.x / CARD.snap) * CARD.snap), y = Math.max(0, Math.round(v.y / CARD.snap) * CARD.snap);
           if (b.position.x !== x || b.position.y !== y) mutate(() => { b.position = { x, y }; }); ctx.ui.invalidate(); return; }
-        case "selectBlock": S.selection = { kind: "block", id: v?.key }; ctx.ui.invalidate(); await loadProviderChoices(ctx, v?.key); return;
+        case "selectBlock": S.selection = { kind: "block", id: v?.key }; S.modelPicker = null; S.modelFilter = ""; ctx.ui.invalidate(); await loadProviderChoices(ctx, v?.key); return;
         case "loadProviderChoices": await loadProviderChoices(ctx, value, true); return;
-        case "selectEdge": S.selection = { kind: "edge", id: v?.key }; ctx.ui.invalidate(); return;
-        case "clearSelection": S.selection = null; ctx.ui.invalidate(); return;
+        case "selectEdge": S.selection = { kind: "edge", id: v?.key }; S.modelPicker = null; S.modelFilter = ""; ctx.ui.invalidate(); return;
+        case "clearSelection": S.selection = null; S.modelPicker = null; S.modelFilter = ""; ctx.ui.invalidate(); return;
         case "connect": if (v?.from && v?.to) connect(v.from, v.to); ctx.ui.invalidate(); return;
         case "duplicateBlock": duplicateBlock(value); ctx.ui.invalidate(); return;
         case "deleteEdge": mutate(d => { d.edges = d.edges.filter(e => e.id !== value); }); S.selection = null; ctx.ui.invalidate(); return;
@@ -458,6 +477,7 @@ const mod: AppModule = {
           }, `${id}:${f}`);
           if (isAgentBlock(b) && ["profileId", "model"].includes(f)) await loadProviderChoices(ctx, id);
           if (["profileId", "model", "reasoning", "agentFile", "skillId", "join"].includes(f) || a === "fieldBool") ctx.ui.invalidate();
+          if (f === "model" || f === "profileId") { S.modelPicker = null; S.modelFilter = ""; ctx.ui.invalidate(); }
           return;
         }
         case "appName": { const id = key.split(":")[1]; const b = block(id); if (!b) return; mutate(() => { b.app = { ...(b.app || { name: "" }), name: value }; }, `${id}:app`); return; }
