@@ -77,6 +77,32 @@ export function permissionView(p: any) {
   };
 }
 
+/** The workflow's shape for the web graph: every block with its designer position, and the
+ *  connections between them. Structure only — prompts, commands and settings stay on the host.
+ *  Plugin blocks whose manifest hides them from the Cloud keep their place but lose their name. */
+export function runGraph(definition: any, contributions: WorkflowBlockContribution[]) {
+  const blocks = (Array.isArray(definition?.blocks) ? definition.blocks : []).slice(0, LIMITS.blocks);
+  const ids = new Set<string>();
+  const nodes = blocks.map((b: any) => {
+    const id = str(b?.id, 120), type = str(b?.type, 80), access = accessOf(type, contributions);
+    const hidden = access === "none" && !!pluginOfType(type);
+    ids.add(id);
+    return {
+      id, type: hidden ? "plugin" : type, label: hidden ? "Plugin block" : str(b?.label, 120) || id, access,
+      x: int(b?.position?.x, -100_000, 100_000, 0), y: int(b?.position?.y, -100_000, 100_000, 0),
+    };
+  });
+  const kinds = new Set(["follow", "use", "path", "queue"]);
+  const edges = (Array.isArray(definition?.edges) ? definition.edges : []).slice(0, LIMITS.blocks * 2)
+    .filter((e: any) => ids.has(str(e?.from, 120)) && ids.has(str(e?.to, 120)))
+    .map((e: any) => ({
+      id: str(e?.id, 120), from: str(e?.from, 120), to: str(e?.to, 120),
+      type: kinds.has(e?.type) ? e.type : "follow",
+      ...(str(e?.label, 60) ? { label: str(e.label, 60) } : {}), ...(e?.loop ? { loop: true } : {}),
+    }));
+  return { nodes, edges };
+}
+
 export function runSummary(r: any, waiting: Set<string>) {
   const id = str(r?.id, 160), status = str(r?.status, 40);
   return {
@@ -126,6 +152,7 @@ export function runDetail(run: any, contributions: WorkflowBlockContribution[]) 
     return block;
   });
   return {
+    graph: runGraph(view?.definition, contributions),
     id: str(view?.id, 160), workflowId: str(view?.workflowId, 120), workflowName: str(view?.workflowName, 120) || "Workflow",
     status: str(view?.status, 40), createdAt: str(view?.createdAt, 40), completedAt: str(view?.completedAt, 40) || null,
     input: str(view?.input, 300), waitingForYou: waitingForYou || str(view?.status, 40) === "waiting", blocks,

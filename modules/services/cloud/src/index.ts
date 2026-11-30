@@ -313,15 +313,15 @@ async function signOut(ctx: ModuleContext) {
   await clearSession(ctx, origin);
 }
 
-/** The headless daemon has no built-ins: push the Cloud modules once per host connection so both
+/** The headless daemon has no built-ins: push the Cloud modules on each host connection so both
  *  browser control and the activity connector have a live module to call. */
 async function ensureCloudModules(ctx: ModuleContext, id: string, route: CloudDaemonConnection) {
   if (modulePushed.has(id)) return;
   modulePushed.add(id);
   try {
-    const { plugins } = await ctx.host.daemon.request<{ plugins: { id: string; active: boolean }[] }>(route.target, "plugins.list");
+    // Always push: the daemon only reloads a module whose build changed, and skipping active
+    // modules left hosts on an old cloud-control after the desktop updated it.
     for (const [moduleId, label] of [["cloud-control", "Cloud control"], ["cloud-activity", "Cloud activity"]]) {
-      if (plugins.some(plugin => plugin.id === moduleId && plugin.active)) continue;
       const pushed = await ctx.host.daemon.request<{ active: boolean; error?: string }>(route.target, "plugins.push", { id: moduleId });
       if (!pushed.active) throw new Error(pushed.error || `${label} module did not activate`);
     }

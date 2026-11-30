@@ -23,8 +23,11 @@ const run = () => ({
     { id: "hidden", type: "demo.hidden", label: "Hidden" },
     { id: "status", type: "demo.status", label: "Status" },
     { id: "action", type: "demo.interact", label: "Interact" },
-    { id: "ask", type: "user_prompt", label: "Question" },
-  ], edges: [] },
+    { id: "ask", type: "user_prompt", label: "Question", position: { x: 300, y: 120 }, prompt: "SECRET PROMPT TEMPLATE" },
+  ], edges: [
+    { id: "e1", from: "action", to: "ask", type: "path", label: "approve" },
+    { id: "e2", from: "hidden", to: "ghost" },
+  ] },
   blocks: [
     { blockId: "hidden", status: "succeeded", runs: 1, card: { title: "SECRET CARD", actions: [{ id: "go", label: "Go" }] },
       output: "SECRET OUTPUT", prompt: "SECRET PROMPT", log: [{ at: "t", kind: "tool", text: "SECRET LOG" }] },
@@ -194,4 +197,17 @@ test("runs paging uses a timestamp+id cursor so ties are not dropped", async () 
   assert.deepEqual(first.runs.map(r => r.id), ["b"]);
   const second = await mod.methods["runs.list"](ctx, { limit: 1, before: first.before }, meta);
   assert.deepEqual(second.runs.map(r => r.id), ["a"]);
+});
+
+test("run detail carries the workflow graph without block content", async () => {
+  const ctx = fakeCtx({ "workflow-runner:run": run(), "workflow-runner:blockTypes": { blocks: contributions } });
+  const { run: view } = await mod.methods["runs.view"](ctx, { runId: "run-1" }, meta);
+  const nodes = Object.fromEntries(view.graph.nodes.map(n => [n.id, n]));
+  assert.deepEqual(Object.keys(nodes).sort(), ["action", "ask", "hidden", "status"]);
+  assert.deepEqual(nodes.ask, { id: "ask", type: "user_prompt", label: "Question", access: "interact", x: 300, y: 120 });
+  assert.equal(nodes.hidden.label, "Plugin block");
+  assert.equal(nodes.hidden.type, "plugin");
+  // Edges to unknown blocks are dropped; known ones keep type and route label.
+  assert.deepEqual(view.graph.edges, [{ id: "e1", from: "action", to: "ask", type: "path", label: "approve" }]);
+  assert.ok(!JSON.stringify(view.graph).includes("SECRET"));
 });
