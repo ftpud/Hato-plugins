@@ -31,6 +31,10 @@ interface Live {
   mcpStartupFailures?: Record<string, string>;
   /** A turn the provider runs without a prompt: an async task, or "implicit" work seen as stream traffic. */
   providerTurn?: { id: string; output: string; idleTimer?: ReturnType<typeof setTimeout> };
+  /** Root tool calls reported pending/in progress and not yet finished; implicit turns stay busy. */
+  openTools?: Set<string>;
+  /** Last root stream update, bounding how long open tool calls keep an implicit turn busy. */
+  lastStreamAt?: number;
   turn: number; stderr: string;
   toolTitles?: Map<string, string>;
   /** Cancels a turn that outlives the machine's maxTurnMinutes. */
@@ -180,6 +184,30 @@ function update(ctx:ModuleContext,c:Live,u:any) {
 }
 const IMPLICIT="implicit";
 const STREAM_UPDATES=new Set(["agent_message_chunk","agent_thought_chunk","tool_call","tool_call_update","plan"]);
+/** Quiet time that ends an implicit turn. Agents usually stop after a reply, so that window is
+ *  short; after thinking or tool output the model is still composing its next step (often 10–60 s). */
+const IMPLICIT_REPLY_QUIET_MS=5000;
+const IMPLICIT_WORK_QUIET_MS=60_000;
+/** Open tool calls keep an implicit turn busy, but never past this much silence (lost completions). */
+const IMPLICIT_MAX_SILENCE_MS=10*60_000;
+const implicitQuietMs=(kind:string)=>kind==="agent_message_chunk"?IMPLICIT_REPLY_QUIET_MS:IMPLICIT_WORK_QUIET_MS;
+/** Follow root tool calls so long-running tools are not mistaken for an idle agent. */
+function trackOpenTool(c:Live,u:any) {
+  if((u.sessionUpdate!=="tool_call"&&u.sessionUpdate!=="tool_call_update")||typeof u.toolCallId!=="string")return;
+  const open=c.openTools??=new Set<string>();
+  if(u.status==="completed"||u.status==="failed")open.delete(u.toolCallId);
+  else if(u.sessionUpdate==="tool_call"||u.status==="pending"||u.status==="in_progress")open.add(u.toolCallId);
+  if(open.size>200)open.delete(open.values().next().value!);
+}
+/** End an implicit turn now (cancel/stop) instead of waiting for its quiet window. */
+function endImplicitTurn(ctx:ModuleContext,c:Live) {
+  const pt=c.providerTurn;
+  if(!pt||pt.id!==IMPLICIT)return;
+  if(pt.idleTimer)clearTimeout(pt.idleTimer);
+  c.providerTurn=undefined;c.openTools?.clear();
+  if(c.session.status==="busy"||c.session.status==="waiting")c.session.status="ready";
+  void persist(ctx,c.session);
+}
 /** Work the agent does without a prompt (it continues after its subagents finish, or streams a
  *  follow-up): shown as busy until it has been quiet for `ms`. Not reported to workflows. */
 function startImplicitTurn(ctx:ModuleContext,c:Live,ms=1500) {
@@ -195,8 +223,9 @@ function armImplicitTurn(ctx:ModuleContext,c:Live,ms=1500) {
   if(pt.idleTimer)clearTimeout(pt.idleTimer);
   pt.idleTimer=setTimeout(()=>{
     if(c.providerTurn!==pt||c.stopping||live.get(c.session.id)!==c)return;
-    if(c.permissions.size||hasWorkingSubagents(c.session.childSessions)){armImplicitTurn(ctx,c);return;}
-    c.providerTurn=undefined;
+    const toolsRunning=!!c.openTools?.size&&Date.now()-(c.lastStreamAt??0)<IMPLICIT_MAX_SILENCE_MS;
+    if(c.permissions.size||hasWorkingSubagents(c.session.childSessions)||toolsRunning){armImplicitTurn(ctx,c);return;}
+    c.providerTurn=undefined;c.openTools?.clear();
     if(c.session.status==="busy"||c.session.status==="waiting")c.session.status="ready";
     void persist(ctx,c.session).then(()=>drainQueued(ctx,c)).catch(e=>ctx.log.warn("implicit turn",errMsg(e)));
   },ms);
@@ -372,8 +401,10 @@ async function start(ctx:ModuleContext,s:AgentSession,preserveConversation=false
         if(u._meta?.claudeCode?.kind!=="mcpServerStatus" && !String(u.toolCallId||"").startsWith("mcp_startup."))return;
       }
       if(implicitTurns && !connection.loadingHistory && STREAM_UPDATES.has(u.sessionUpdate)) {
-        if(s.status==="ready")startImplicitTurn(ctx,connection);
-        else armImplicitTurn(ctx,connection);
+        trackOpenTool(connection,u);connection.lastStreamAt=Date.now();
+        const quiet=implicitQuietMs(u.sessionUpdate);
+        if(s.status==="ready")startImplicitTurn(ctx,connection,quiet);
+        else armImplicitTurn(ctx,connection,quiet);
       }
       update(ctx,connection,u);
     };
@@ -506,7 +537,7 @@ async function cancelTurn(ctx:ModuleContext,c:Live) {
   for(const p of c.permissions.values())p.resolve({outcome:{outcome:"cancelled"}});c.permissions.clear();
   await ctx.host.db.exec(db,"UPDATE permissions SET resolved=1 WHERE session_id=?",[c.session.id]);
   if(c.providerTurn&&c.providerTurn.id!==IMPLICIT)await request(c,"_session/async_task/stop",{sessionId:c.session.sessionId,asyncTaskId:c.providerTurn.id});
-  else await c.peer.notify("session/cancel",{sessionId:c.session.sessionId});
+  else { endImplicitTurn(ctx,c); await c.peer.notify("session/cancel",{sessionId:c.session.sessionId}); }
 }
 function promptBlocks(text:string,images:ImageAttachment[]) {
   return [...(text?[{type:"text",text}]:[]),...images.map(i=>({type:"image",mimeType:i.mimeType,data:i.data}))];
@@ -528,7 +559,7 @@ async function prompt(ctx:ModuleContext,c:Live,text:string,images:ImageAttachmen
   }
   const handoff = s.handoffPending ? chatHandoff((await ctx.host.db.query<any>(db,"SELECT role,text FROM messages WHERE session_id=? AND role IN ('user','assistant') ORDER BY seq DESC LIMIT 12",[s.id])).reverse()) : "";
   if(s.status!=="ready" || c.stopping)throw new Error("Agent is not idle");
-  c.turn=Math.max(c.turn+1,Date.now());c.cancelSent=false;s.status="busy";s.error=null;s.progress=null;c.progressTail="";
+  c.turn=Math.max(c.turn+1,Date.now());c.cancelSent=false;s.status="busy";s.error=null;s.progress=null;c.progressTail="";c.openTools?.clear();
   const turn=c.turn;
   if(c.turnTimer)clearTimeout(c.turnTimer);
   if(limits.maxTurnMinutes)c.turnTimer=setTimeout(()=>{
@@ -548,6 +579,8 @@ async function prompt(ctx:ModuleContext,c:Live,text:string,images:ImageAttachmen
     const cleanup=enqueue(()=>ctx.host.db.exec(db,"UPDATE permissions SET resolved=1 WHERE session_id=?",[s.id]));
     for(const pending of c.permissions.values())pending.resolve({outcome:{outcome:"cancelled"}});
     c.permissions.clear();
+    // Tool calls the provider left open in this turn must not pin a later implicit turn busy.
+    c.openTools?.clear();
     s.status="ready";
     const ended=message(ctx,s,"system",`Turn ended: ${r.stopReason||"complete"}`);
     await Promise.all([cleanup,ended]);await persist(ctx,s);
