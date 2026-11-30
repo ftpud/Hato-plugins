@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "id": "cloud-activity",
+  "name": "Cloud activity",
+  "kind": "service",
+  "entry": "src/index.ts",
+  "moduleApiVersion": 1,
+  "dependencies": [],
+  "capabilities": [],
+  "runsOn": "workspace",
+  "stateVersion": 1,
+  "description": "Summarises agent sessions and workflow runs as allowlisted metadata for the Hato Cloud overview. Never exports prompts, transcripts, questions, card content, output or file contents.",
+  "calls": [
+    "agent-runner",
+    "workflow-runner"
+  ],
+  "author": "Hato contributors",
+  "version": "0.1.1",
+  "pluginPackage": "cloud",
+  "pluginType": "Connectivity"
+}

@@ -21,7 +21,7 @@
   "stateVersion": 1,
   "description": "Manages Hato Cloud accounts, enrolment, inventory and daemon routes.",
   "author": "Hato contributors",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "pluginPackage": "cloud",
   "pluginType": "Connectivity"
 }
