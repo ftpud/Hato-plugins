@@ -393,6 +393,31 @@ const webCode = (value: unknown) => {
   return code;
 };
 
+/** Host-approved devices plus browsers waiting for this host. A browser registered in the Cloud
+ *  but not yet approved here is offered with its code; on approval the host resolves that code
+ *  with its own credential and refuses a key that does not match, so the Cloud list can only
+ *  suggest candidates, never approve one. */
+async function webDeviceList(ctx: ModuleContext, hostId: unknown) {
+  const list = await hostDaemon<{ devices?: WebDevice[]; pending?: WebPending[]; allowApprovalsFromWeb?: boolean }>(ctx, hostId, "cloud.browser.list");
+  const devices = Array.isArray(list?.devices) ? list.devices : [];
+  const pending = Array.isArray(list?.pending) ? [...list.pending] : [];
+  const known = new Set([...devices, ...pending].map(device => device.publicKey));
+  const registered = await request<{ devices?: { publicKey?: unknown; name?: unknown; userCode?: unknown; fingerprint?: unknown }[] }>(ctx, "/api/web-devices")
+    .catch(() => ({ devices: [] }));
+  for (const device of Array.isArray(registered?.devices) ? registered.devices : []) {
+    if (typeof device?.publicKey !== "string" || typeof device.userCode !== "string") continue;
+    const publicKey = device.publicKey.toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(publicKey) || known.has(publicKey)) continue;
+    known.add(publicKey);
+    pending.push({
+      publicKey, code: device.userCode.slice(0, 16),
+      name: typeof device.name === "string" ? device.name.slice(0, 80) : "Browser",
+      fingerprint: typeof device.fingerprint === "string" ? device.fingerprint.slice(0, 128) : undefined,
+    });
+  }
+  return { devices, pending, allowApprovalsFromWeb: list?.allowApprovalsFromWeb !== false };
+}
+
 async function prepareProject(ctx: ModuleContext, projectId: string) {
   const project = all.projects.find(p => p.id === projectId);
   if (!project) throw new Error("Cloud project not found.");
@@ -513,11 +538,10 @@ const mod: AppModule = {
     async denyEnrollment(ctx, a) { await request(ctx, "/api/enrol/deny", "POST", { userCode: a.userCode }); changed(ctx); },
     // Web devices are approved, listed and revoked on the host, not on the Cloud server.
     /** The host's list carries both approved and pending keys; neither is trusted from Cloud. */
-    webDevices: (ctx, a, meta) => { panelOnly(meta); return hostDaemon<{ devices: WebDevice[]; pending: WebPending[]; allowApprovalsFromWeb: boolean }>(ctx, a.hostId, "cloud.browser.list"); },
+    webDevices: (ctx, a, meta) => { panelOnly(meta); return webDeviceList(ctx, a.hostId); },
     webPending: async (ctx, a, meta) => {
       panelOnly(meta);
-      const result = await hostDaemon<{ pending?: WebPending[] }>(ctx, a.hostId, "cloud.browser.list");
-      return { pending: Array.isArray(result?.pending) ? result.pending : [] };
+      return { pending: (await webDeviceList(ctx, a.hostId)).pending };
     },
     webAudit: (ctx, a, meta) => {
       panelOnly(meta);

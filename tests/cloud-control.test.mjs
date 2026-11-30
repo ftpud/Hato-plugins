@@ -130,11 +130,18 @@ test("blockAction checks the manifest and forwards via cloud", async () => {
 });
 
 test("runs send routes to chatbox or text input and host.info keeps only metadata", async () => {
-  const ctx = fakeCtx({ "workflow-runner:chat": null, "workflow-runner:sendText": null });
-  await mod.methods["runs.send"](ctx, { runId: "run-1", blockId: "b", text: "hello" }, meta);
+  const ctx = fakeCtx({ "workflow-runner:run": run(), "workflow-runner:blockTypes": { blocks: contributions }, "workflow-runner:chat": null, "workflow-runner:sendText": null, "workflow-runner:answer": null });
+  await mod.methods["runs.send"](ctx, { runId: "run-1", blockId: "ask", text: "hello" }, meta);
   assert.equal(ctx.seen.at(-1).method, "chat");
-  await mod.methods["runs.send"](ctx, { runId: "run-1", blockId: "b", text: "hello", kind: "text" }, meta);
+  await mod.methods["runs.send"](ctx, { runId: "run-1", blockId: "ask", text: "hello", kind: "text" }, meta);
   assert.equal(ctx.seen.at(-1).method, "sendText");
+  // A plugin block whose manifest is `status` or `none` takes no input from the web.
+  for (const blockId of ["status", "hidden"]) {
+    await assert.rejects(mod.methods["runs.send"](ctx, { runId: "run-1", blockId, text: "hello" }, meta), /does not accept/);
+    await assert.rejects(mod.methods["runs.answer"](ctx, { runId: "run-1", blockId, pauseId: "p2", answer: "yes" }, meta), /does not accept/);
+  }
+  await mod.methods["runs.answer"](ctx, { runId: "run-1", blockId: "ask", pauseId: "p1", answer: "yes" }, meta);
+  assert.equal(ctx.seen.at(-1).method, "answer");
   const info = await mod.methods["host.info"](ctx, { deviceFingerprint: "abc", allowApprovalsFromWeb: false }, meta);
   assert.equal(info.settings.allowApprovalsFromWeb, false);
   assert.equal(info.device.fingerprint, "abc");

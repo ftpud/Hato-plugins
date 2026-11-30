@@ -253,7 +253,7 @@ function webSection(h: Host): UiNode {
   if (info.error) kids.push({ type: "status", key: "web-err", level: "warn", text: info.error });
   kids.push({ type: "toggle", key: "web-approvals", label: "Allow approvals from the web", checked: info.allowApprovals, action: "webApprovals", value: h.id, disabled: !!busy } as UiNode);
   if (info.pending.length) {
-    kids.push(muted("web-pending-h", "Waiting for approval on this host"));
+    kids.push(muted("web-pending-h", "Waiting for approval on this host. Approve only codes shown in your own browser."));
     for (const p of info.pending) kids.push({ type: "column", key: `wp:${p.publicKey}`, gap: 2, style: softCard, children: [
       { type: "label", key: "code", text: String(p.code ?? "").slice(0, 16), size: "md", weight: "bold", mono: true, selectable: true },
       label("name", String(p.name ?? "Browser").slice(0, 80)),

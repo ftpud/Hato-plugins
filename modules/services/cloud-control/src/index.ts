@@ -30,6 +30,16 @@ async function contributions(ctx: ModuleContext): Promise<WorkflowBlockContribut
   return Array.isArray(result?.blocks) ? result.blocks : [];
 }
 
+/** Answers, chat and text input reach a block only when its manifest allows Cloud interaction.
+ *  `runDetail` hides the inputs for other blocks; this refuses a crafted request too. */
+async function requireInteractive(ctx: ModuleContext, runId: string, blockId: string) {
+  const [run, blocks] = await Promise.all([call<any>(ctx, "workflow-runner", "run", { id: runId }), contributions(ctx)]);
+  const definitionBlock = (run?.definition?.blocks ?? []).find((b: any) => b?.id === blockId);
+  if (!definitionBlock) throw new Error("Unknown workflow block");
+  if (accessOf(definitionBlock.type, blocks) !== "interact") throw new Error("This block does not accept actions or input from Hato Cloud");
+  return run;
+}
+
 const mod: AppModule = {
   id: "cloud-control",
   moduleApiVersion: 1,
@@ -138,8 +148,6 @@ const mod: AppModule = {
       const run = await call<any>(ctx, "workflow-runner", "run", { id: idOf(a?.runId ?? a?.id) });
       return { run: runDetail(run, await contributions(ctx)) };
     },
-    // Read-only aliases for callers on an older contract; the browser allowlist uses `runs.view`.
-    "runs.detail": (ctx: ModuleContext, a: any, meta: CallMeta) => mod.methods!["runs.view"](ctx, a, meta),
 
     async "runs.cancel"(ctx, a, meta) {
       caller(meta);
@@ -149,10 +157,10 @@ const mod: AppModule = {
 
     async "runs.answer"(ctx, a, meta) {
       caller(meta);
-      await call(ctx, "workflow-runner", "answer", {
-        runId: idOf(a?.runId), blockId: idOf(a?.blockId), pauseId: idOf(a?.pauseId),
-        answer: textOf(a?.answer, LIMITS.answerChars, "Answer"),
-      });
+      const runId = idOf(a?.runId), blockId = idOf(a?.blockId);
+      const answer = textOf(a?.answer, LIMITS.answerChars, "Answer");
+      await requireInteractive(ctx, runId, blockId);
+      await call(ctx, "workflow-runner", "answer", { runId, blockId, pauseId: idOf(a?.pauseId), answer });
       return { ok: true };
     },
 
@@ -161,6 +169,7 @@ const mod: AppModule = {
       caller(meta);
       const text = textOf(a?.text, LIMITS.promptChars, "Message");
       const args = { runId: idOf(a?.runId), blockId: idOf(a?.blockId), text };
+      await requireInteractive(ctx, args.runId, args.blockId);
       if (a?.kind === "text" || a?.textInput === true || a?.to === "textInput") {
         await call(ctx, "workflow-runner", "sendText", args);
       } else {
@@ -168,8 +177,6 @@ const mod: AppModule = {
       }
       return { ok: true };
     },
-    "runs.sendToChatbox": (ctx: ModuleContext, a: any, meta: CallMeta) => mod.methods!["runs.send"](ctx, { ...a, kind: "chatbox" }, meta),
-    "runs.textInput": (ctx: ModuleContext, a: any, meta: CallMeta) => mod.methods!["runs.send"](ctx, { ...a, kind: "text" }, meta),
 
     async "runs.blockOutput"(ctx, a, meta) {
       caller(meta);
@@ -186,12 +193,7 @@ const mod: AppModule = {
     async "runs.blockAction"(ctx, a, meta) {
       caller(meta);
       const runId = idOf(a?.runId), blockId = idOf(a?.blockId), actionId = idOf(a?.actionId);
-      const [run, blocks] = await Promise.all([
-        call<any>(ctx, "workflow-runner", "run", { id: runId }), contributions(ctx),
-      ]);
-      const definitionBlock = (run?.definition?.blocks ?? []).find((b: any) => b?.id === blockId);
-      if (!definitionBlock) throw new Error("Unknown workflow block");
-      if (accessOf(definitionBlock.type, blocks) !== "interact") throw new Error("This block does not accept actions from Hato Cloud");
+      const run = await requireInteractive(ctx, runId, blockId);
       const state = (run?.blocks ?? []).find((s: any) => s?.blockId === blockId);
       if (!(state?.card?.actions ?? []).some((action: any) => action?.id === actionId)) throw new Error("This action is no longer offered");
       const value = a?.value === undefined || a?.value === null ? undefined : String(a.value).slice(0, LIMITS.actionValueChars);
