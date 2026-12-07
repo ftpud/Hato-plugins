@@ -11,6 +11,7 @@ const bundle = await build({
 const { ChangeCapture } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
 function fixture(git = true) {
   const disk = new Map([["a.txt", "before\n"]]), settings = new Map(), state = new Map(), handlers = new Map();
+  const mtimes = new Map(), reads = [];
   const ctx = {
     moduleId: "files", ui: { invalidate() {} }, log: { warn() {} },
     state: { set: (key, value) => state.set(key, structuredClone(value)), get: key => state.get(key) },
@@ -24,12 +25,12 @@ function fixture(git = true) {
       process: { run: async () => ({ code: git ? 0 : 128, stdout: [...disk.keys()].join("\0"), truncated: false }) },
       fs: {
         list: async () => ({ entries: [...disk.keys()].map(name => ({ name, kind: "file", symlink: false })) }),
-        stat: async (_grant, path) => ({ kind: "file", size: disk.get(path).length, mtime: 1 }),
-        read: async (_grant, path) => ({ text: disk.get(path), binary: false, truncated: false }),
+        stat: async (_grant, path) => ({ kind: "file", size: disk.get(path).length, mtime: mtimes.has(path) ? mtimes.get(path) : 1 }),
+        read: async (_grant, path) => (reads.push(path), { text: disk.get(path), binary: false, truncated: false }),
       },
     },
   };
-  return { disk, settings, state, handlers, capture: new ChangeCapture(ctx) };
+  return { mtimes, reads, disk, settings, state, handlers, capture: new ChangeCapture(ctx) };
 }
 for (const git of [true, false]) test(`captures shell edits, new files, deletes and restores with Git=${git}`, async () => {
   const f = fixture(git);
@@ -37,8 +38,7 @@ for (const git of [true, false]) test(`captures shell edits, new files, deletes 
   await f.capture.select({ id: "w", location: "local", machineId: "local", rootAbsolutePath: "/capture-test" });
   try {
     assert.equal(f.state.get("files.changeCapture").records.length, 0);
-    // Same size and mtime, so checking metadata alone would miss this edit.
-    f.disk.set("a.txt", "AFTER!\n");
+    f.disk.set("a.txt", "AFTER!\n"); f.mtimes.set("a.txt", 2); // same size, new mtime
     f.disk.set("new.txt", "created\n");
     await f.capture.scan();
     let records = f.state.get("files.changeCapture").records;
@@ -84,7 +84,7 @@ test("captured changes keep a single prompt owner and remain unassigned for conc
     await f.capture.scan();
     assert.equal(f.state.get("files.changeCapture").records[0].owner.key, "prompt-one");
     f.handlers.get("persistent-agents.capturePrompt")({ workspaceId: "w", sessionId: "two", source: "agent", prompt: "Other edit", key: "prompt-two" });
-    f.disk.set("a.txt", "two\n");
+    f.disk.set("a.txt", "two\n"); f.mtimes.set("a.txt", 2);
     await f.capture.scan();
     assert.equal(f.state.get("files.changeCapture").records[1].owner, undefined);
   } finally { await f.capture.stop(); }
@@ -159,4 +159,61 @@ test("provider diffs with absolute paths are not duplicated by captured relative
   const out = sdk.capturedTranscript(messages, records, "chat", "c");
   assert.deepEqual(out.map(m => m.key), ["u", "write", "capture:w"]);
   assert.deepEqual(out[1].diffs.map(d => d.path), ["C:\\_vibe\\Hato\\other-runtime-todo.md"]);
+});
+
+const project = { id: "w", location: "local", machineId: "local", rootAbsolutePath: "/capture-test" };
+async function started(t, f) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_800_000_000_000 });
+  await f.capture.activate();
+  await f.capture.select(project);
+  f.reads.length = 0;
+  const step = async ms => { t.mock.timers.tick(ms); await new Promise(resolve => setImmediate(resolve)); };
+  return step;
+}
+test("an idle project is not rescanned; a notification re-reads only changed files", async t => {
+  const f = fixture();
+  f.disk.set("b.txt", "same\n");
+  const step = await started(t, f);
+  try {
+    for (let i = 0; i < 60; i++) await step(1000);
+    assert.deepEqual(f.reads, [], "no polling while idle");
+    f.disk.set("a.txt", "edited\n"); f.mtimes.set("a.txt", 5);
+    f.capture.notify("other");
+    await step(5000);
+    assert.deepEqual(f.reads, [], "other projects are ignored");
+    f.capture.notify("w"); f.capture.notify("w");
+    await step(300);
+    assert.deepEqual(f.reads, ["a.txt"]);
+    assert.equal(f.state.get("files.changeCapture").records.length, 1);
+    f.capture.notify("w");
+    await step(1000);
+    f.disk.set("a.txt", "again!\n"); f.mtimes.set("a.txt", 6);
+    await step(1000);
+    assert.equal(f.reads.length, 1, "scans are spaced out");
+    await step(1000);
+    assert.equal(f.reads.length, 2);
+  } finally { await f.capture.stop(); }
+});
+test("rapid same-size rewrites within one mtime second are captured", async t => {
+  const f = fixture(), now = 1_800_000_003;
+  const step = await started(t, f);
+  try {
+    f.disk.set("a.txt", "first!\n"); f.mtimes.set("a.txt", now);
+    f.capture.notify("w"); await step(3000);
+    assert.equal(f.state.get("files.changeCapture").records.length, 1);
+    f.disk.set("a.txt", "second\n");
+    f.capture.notify("w"); await step(3000);
+    assert.equal(f.state.get("files.changeCapture").records.length, 2);
+  } finally { await f.capture.stop(); }
+});
+test("the periodic full check finds edits that keep size and mtime", async t => {
+  const f = fixture();
+  const step = await started(t, f);
+  try {
+    f.disk.set("a.txt", "BEFORE\n");
+    f.capture.notify("w"); await step(3000);
+    assert.equal(f.state.get("files.changeCapture").records.length, 0);
+    await step(10 * 60_000);
+    assert.equal(f.state.get("files.changeCapture").records.length, 1);
+  } finally { await f.capture.stop(); }
 });

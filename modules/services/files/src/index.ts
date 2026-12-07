@@ -122,6 +122,7 @@ const mod: AppModule = {
       if (!event.worktreeChanged || event.workspaceId !== selected?.id || !selected) return;
       invalidateSearch(selected); invalidateIgnored(selected);
       docCache.clear();
+      capture?.notify(selected.id);
       ctx.events.emit("files.changed", { workspaceId: selected.id });
       void publishSkills(ctx);
     });
@@ -142,6 +143,7 @@ const mod: AppModule = {
       if (selected) { invalidateIgnored(selected); await startWatcher(ctx, selected, true); }
     }, { action: async (section) => { if (section === "change-capture") await capture?.clear(); } });
     watcher = fileWatch(ctx, workspaceId => {
+      capture?.notify(workspaceId);
       if (changeTimer) clearTimeout(changeTimer);
       changeTimer = setTimeout(() => {
         if (selected?.id !== workspaceId) return;

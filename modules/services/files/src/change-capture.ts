@@ -5,12 +5,18 @@ import { errMsg, targetFor, workspaceGrant, type WorkspaceDescriptor } from "@ha
 import { DEFAULT_EXCLUDES } from "./watch-excludes";
 
 interface Preferences { enabled: boolean; days: number; megabytes: number }
-interface Baseline { text: string; mtime: number | null; size: number }
+/** `text` is null for binary files. `settled`: last modified long enough before it was read that any
+ * later write must change its mtime (whole seconds), so matching metadata means matching content. */
+interface Baseline { text: string | null; mtime: number | null; size: number; settled: boolean }
 const MAX_FILE = 200_000, MAX_BASELINE = 32_000_000, MAX_FILES = 10000;
+/** Batch a burst of notifications; pause between scans; pause after a failed one (e.g. too many files). */
+const SETTLE_MS = 300, GAP_MS = 3000, FAILED_GAP_MS = 60_000;
+/** Re-read everything this often: covers missed notifications and edits that preserve size and mtime. */
+const FULL_MS = 10 * 60_000;
 const PREFS = "changes.capture";
 const historyKey = (id: string) => "changes.history." + id;
 type Owner = NonNullable<CapturedChange["owner"]>;
-const lf = (text: string | undefined) => text === undefined ? null : text.replace(/\r\n/g, "\n");
+const lf = (text: string | null | undefined) => text == null ? null : text.replace(/\r\n/g, "\n");
 
 /** Selected-project capture. Git enumerates repository paths, including untracked files.
  * No repository metadata is written. Non-Git projects use scoped filesystem enumeration. */
@@ -23,6 +29,11 @@ export class ChangeCapture {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pending: Promise<void> = Promise.resolve();
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
+  private timerDue = 0;
+  private scanning = false;
+  private dirty = false;
+  private nextAllowed = 0;
+  private lastFull = 0;
   private generation = 0;
   private ready = false;
   private warning: string | null = null;
@@ -127,6 +138,7 @@ export class ChangeCapture {
     this.timer = null;
     await this.enqueue(async () => {
       if (generation !== this.generation) return;
+      this.nextAllowed = 0;
       this.workspace = workspace; this.baseline.clear(); this.ready = false; this.warning = null; this.records = [];
       if (workspace) {
         await this.pruneStored(workspace.id);
@@ -137,15 +149,31 @@ export class ChangeCapture {
       this.publish();
       if (this.prefs.enabled && workspace) await this.scan();
     });
-    if (generation === this.generation && this.prefs.enabled && workspace) this.schedule(generation);
+    if (generation === this.generation && this.prefs.enabled && workspace) this.arm(this.untilFull());
   }
-  private schedule(generation: number) {
+  /** Files in the selected project may have changed (file watcher, Git). */
+  notify(workspaceId: string) {
+    if (!this.prefs.enabled || this.workspace?.id !== workspaceId) return;
+    if (this.scanning) { this.dirty = true; return; }
+    this.arm(Math.max(SETTLE_MS, this.nextAllowed - Date.now()));
+  }
+  private untilFull() { return Math.max(GAP_MS, this.lastFull + FULL_MS - Date.now()); }
+  /** Scan in `delay` ms, unless one is already due sooner. */
+  private arm(delay: number) {
+    const due = Date.now() + delay;
+    if (this.timer && this.timerDue <= due) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timerDue = due;
+    const generation = this.generation;
     this.timer = setTimeout(() => {
       this.timer = null;
+      this.scanning = true; this.dirty = false;
       void this.enqueue(() => this.scan()).catch(e => this.ctx.log.warn("Change capture", errMsg(e))).finally(() => {
-        if (generation === this.generation && this.prefs.enabled) this.schedule(generation);
+        this.scanning = false;
+        if (generation !== this.generation || !this.prefs.enabled) return;
+        this.arm(this.dirty ? Math.max(GAP_MS, this.nextAllowed - Date.now()) : this.untilFull());
       });
-    }, 3000);
+    }, delay);
   }
   private async paths(workspace: WorkspaceDescriptor, grant: string): Promise<string[]> {
     const process = await workspaceGrant(this.ctx, workspace, "process");
@@ -172,6 +200,8 @@ export class ChangeCapture {
   private async scan() {
     const workspace = this.workspace;
     if (!workspace || !this.prefs.enabled) return;
+    const full = !this.ready || Date.now() - this.lastFull >= FULL_MS;
+    if (full) this.lastFull = Date.now();
     try {
       const grant = (await workspaceGrant(this.ctx, workspace, "fs")).grant;
       const paths = (await this.paths(workspace, grant)).filter(path =>
@@ -180,7 +210,7 @@ export class ChangeCapture {
       const next = new Map<string, Baseline>();
       const excluded = new Set<string>();
       let total = 0, skipped = 0;
-      // Read text even when size/mtime match: fast same-size rewrites must be detected.
+      // Reading is the expensive part: unchanged files reuse the text already in memory.
       for (const path of paths) {
         let stat;
         try { stat = await this.ctx.host.fs.stat(grant, path); }
@@ -196,11 +226,18 @@ export class ChangeCapture {
           continue;
         }
         if (stat.kind !== "file" || stat.size > MAX_FILE) { skipped++; excluded.add(path); continue; }
-        const read = await this.ctx.host.fs.read(grant, path, MAX_FILE);
-        if (read.binary || read.truncated || read.text === undefined) { skipped++; excluded.add(path); continue; }
-        total += read.text.length * 2;
+        const known = this.baseline.get(path);
+        let entry = !full && known?.settled && known.size === stat.size && known.mtime === stat.mtime ? known : null;
+        if (!entry) {
+          const settled = stat.mtime !== null && Date.now() / 1000 - stat.mtime >= 2;
+          const read = await this.ctx.host.fs.read(grant, path, MAX_FILE);
+          const text = read.binary || read.truncated || read.text === undefined ? null : read.text;
+          entry = { text, size: stat.size, mtime: stat.mtime, settled };
+        }
+        next.set(path, entry);
+        if (entry.text === null) { skipped++; excluded.add(path); continue; }
+        total += entry.text.length * 2;
         if (total > MAX_BASELINE) throw new Error("Project text exceeds the 32 MB capture baseline limit.");
-        next.set(path, { text: read.text, size: stat.size, mtime: stat.mtime });
       }
       const diffs: ChatDiff[] = [];
       if (this.ready) for (const path of new Set([...this.baseline.keys(), ...next.keys()])) {
@@ -228,7 +265,9 @@ export class ChangeCapture {
         this.records = records;
       }
       if (changed || statusChanged) this.publish();
+      this.nextAllowed = Date.now() + GAP_MS;
     } catch (e) {
+      this.nextAllowed = Date.now() + FAILED_GAP_MS;
       const warning = errMsg(e);
       if (this.warning !== warning) { this.warning = warning; this.publish(); }
     }

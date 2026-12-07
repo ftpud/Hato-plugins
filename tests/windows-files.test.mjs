@@ -121,7 +121,7 @@ test("change capture ignores line-ending-only rewrites and diffs CRLF files with
     const scan = () => capture.scan();
     await scan();
     assert.equal(state.get("files.changeCapture").records.length, 0, "LF conversion alone is not a change");
-    disk.set("a.txt", "one\r\nTWO\r\n");
+    disk.set("a.txt", "one\r\nTWO\r\n"); // size differs from the LF version
     await scan();
     const records = state.get("files.changeCapture").records;
     assert.equal(records.length, 1);
