@@ -1,3 +1,4 @@
+import { FIND_EXECUTABLE_SH } from "@hato/sdk/agent-executable";
 import { providerMcpLaunch } from "@hato/sdk/provider-mcp";
 import { updateSubagents, knownSubagent, disconnectSubagents, hasWorkingSubagents, isTaggedChildTraffic, SUBAGENT_CONTINUATION_MS, openCodeChildUpdate, OPENCODE_CHILD_UPDATE, OPENCODE_CHILD_OPT_IN, type AcpSubagents } from "@hato/sdk/acp-subagents";
 import { authMethods, sessionPage, terminalAuthEnvironment, acpSystemPrompt } from "@hato/sdk/acp-protocol";
@@ -341,7 +342,7 @@ export async function detect(ctx: ModuleContext, desc: WorkspaceDescriptor, exec
   }
   if (desc.location !== "local") {
     const probe = async (pathEnv: string | null) => {
-      const r = await ctx.host.process.run(g.grant, { target, executable: "sh", args: ["-c", 'p=$(command -v -- "$1") || exit; printf "\\n__HATO_EXEC__=%s\\n" "$p"', "hato-detect", executable], cwd: desc.rootAbsolutePath, loginShell: true, ...(pathEnv ? { env: { PATH: pathEnv } } : {}) }, { timeoutMs: 20000 });
+      const r = await ctx.host.process.run(g.grant, { target, executable: "sh", args: ["-c", `${FIND_EXECUTABLE_SH}; printf "\\n__HATO_EXEC__=%s\\n" "$p"`, "hato-detect", executable], cwd: desc.rootAbsolutePath, loginShell: true, ...(pathEnv ? { env: { PATH: pathEnv } } : {}) }, { timeoutMs: 20000 });
       const path = /^__HATO_EXEC__=(.+)$/m.exec(r.stdout)?.[1] || "";
       return { found: r.code === 0 && !!path, path, pathEnv };
     };
