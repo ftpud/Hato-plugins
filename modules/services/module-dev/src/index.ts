@@ -21,14 +21,17 @@ async function moduleDir(ctx: ModuleContext, id: string): Promise<string> {
   if (!/^[a-z0-9][a-z0-9._-]{0,47}$/i.test(id)) throw new Error("Invalid module ID");
   const d: any = await ctx.host.modules.describe(id);
   const source = String(d.sourceDir || "").replace(/\\/g, "/").replace(/^modules\//, "");
-  if (source === `services/${id}` || source === `ui/${id}`) return source;
   // Installed bundles live outside the source grant. Find their editable checkout counterpart
   // through the existing modules-scoped filesystem capability, never /src/index.ts.
   const kind = d.manifest?.kind === "service" ? "services" : d.manifest?.kind === "ui" ? "ui" : null;
-  if (kind) {
-    const dir = `${kind}/${id}`;
+  const dir = source === `services/${id}` || source === `ui/${id}` ? source : kind ? `${kind}/${id}` : null;
+  if (dir) {
     try { await ctx.host.fs.stat(await grantRead(ctx), `${dir}/manifest.json`); return dir; }
-    catch (e: any) { if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e; }
+    catch (e: any) {
+      // Packaged installs keep downloaded bundles (no sources) in kernel-protected app data.
+      const packaged = e?.code === "EPERM" && /kernel-protected/.test(errMsg(e));
+      if (!packaged && e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw e;
+    }
   }
   throw Object.assign(new Error(`Editable source is not available for ${id}. Update this installed plugin through Settings → Plugins.`), { code: "ESOURCEUNAVAILABLE" });
 }
