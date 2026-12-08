@@ -28,7 +28,44 @@
   "stateVersion": 1,
   "description": "Persistent headless browser sessions (local, workspace machine or DevTools endpoint) for you, agents and workflows.",
   "author": "Hato contributors",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "pluginPackage": "browser",
-  "pluginType": "Automation"
+  "pluginType": "Automation",
+  "contributes": {
+    "tools": [
+      {
+        "id": "browser",
+        "name": "Chrome or Chromium",
+        "purpose": "Browser sessions (Hato can also download its own)",
+        "optional": true,
+        "commands": [
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          "/Applications/Chromium.app/Contents/MacOS/Chromium",
+          "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+          "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+          "~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          "google-chrome-stable",
+          "google-chrome",
+          "chromium",
+          "chromium-browser",
+          "microsoft-edge",
+          "brave-browser",
+          "chrome-headless-shell",
+          "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+          "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+          "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
+        ],
+        "packages": {
+          "brew": "--cask google-chrome",
+          "apt": "chromium",
+          "dnf": "chromium",
+          "pacman": "chromium",
+          "apk": "chromium",
+          "zypper": "chromium",
+          "winget": "Google.Chrome"
+        },
+        "url": "https://www.google.com/chrome/"
+      }
+    ]
+  }
 }

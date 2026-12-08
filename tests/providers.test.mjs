@@ -78,21 +78,22 @@ test('Copilot is an optional native ACP provider and preserves customized launch
  plugin.enabled=false;assert.deepEqual(await acp.methods.profiles(customized,{}),[]);
 });
 
-test('Copilot is marketplace-only, has no native permissions and uses the official CLI package',()=>{
+test('Copilot is marketplace-only, asks for its usage-check permissions and uses the official CLI package',()=>{
  const manifest=JSON.parse(fs.readFileSync(new URL('../modules/services/copilot-provider/manifest.json',import.meta.url)));
  const source=JSON.parse(fs.readFileSync(new URL('../plugins.catalogue.json',import.meta.url)));
  const pkg=source.packages.find(p=>p.id==='copilot-acp');
- assert.equal(manifest.distribution,'marketplace');assert.deepEqual(manifest.capabilities,[]);assert.deepEqual(manifest.calls,[]);
- assert.equal(pkg.core,false);assert.deepEqual(pkg.modules,['copilot-provider']);
+ assert.equal(manifest.distribution,'marketplace');assert.deepEqual(manifest.capabilities,['process.scope','ssh.connect']);assert.deepEqual(manifest.calls,['workspace','cloud']);
+ assert.equal(pkg.core,false);assert.deepEqual(pkg.modules,['copilot-provider','copilot-usage']);
  assert.deepEqual(manifest.contributes.agentProviders[0].adapter,{pkg:'@github/copilot',bin:'copilot'});
  const grants=JSON.parse(fs.readFileSync(new URL('../../grants/first-party.json',import.meta.url)));
  assert.equal(grants.modules['copilot-provider'],undefined);
 });
 
 
-test('standard Copilot usage does not require quota-parser RPC permissions',async()=>{
+test('providers without usage checks need no quota-parser RPC permissions',async()=>{
  const {providerSessionLimits}=await load('modules/services/acp/src/index.ts');
- const ctx=context([provider('copilot')]);const calls=[];
+ const plain=provider('copilot');plain.contributes=JSON.parse(JSON.stringify(plain.contributes));delete plain.contributes.agentProviders[0].usageCommand;
+ const ctx=context([plain]);const calls=[];
  ctx.modules.call=async(id,method,args)=>{calls.push({id,method,args});return {provider:'claude',windows:[]};};
  assert.equal(await providerSessionLimits(ctx,'copilot',{sessionUpdate:'usage_update'},null),null);
  assert.deepEqual(calls,[]);

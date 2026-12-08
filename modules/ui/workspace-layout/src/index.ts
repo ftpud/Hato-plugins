@@ -44,6 +44,8 @@ let animations: UiMotionMode = "system";
 let ambientMotion = true;
 /** Large panel gradient/shadow quality (Appearance → Effects). Shared with the rails. */
 let effects: SurfaceEffects = "reduced";
+/** Focus mode: panels and rails meet edge to edge (no gaps, rounded corners or sheen) for small screens. */
+let focusMode = false;
 /** Window-wide cap for activity animation (spinners, busy rows, dust, canvas sparks). */
 // The renderer redraws only changed regions, so a spinner frame costs its own pixels, not the
 // window's. 30 FPS is the default; 60 is smooth on fast displays at some extra CPU per frame.
@@ -125,7 +127,7 @@ const sidebarWidths: Record<string, number> = {};
 const sidebarMotion = { durationMs: 320, easing: [0.22, 1, 0.36, 1] as [number, number, number, number] };
 /** Theme and resolved color mode, for modules that adapt their composition to the theme. */
 function publishAppearance(ctx: ModuleContext) {
-  ctx.state.set("workspace-layout.appearance", { theme: appearanceTheme, mode, effects });
+  ctx.state.set("workspace-layout.appearance", { theme: appearanceTheme, mode, effects, focusMode });
 }
 
 function applyContributions(c: Contributions) {
@@ -150,7 +152,7 @@ function subscribeSidebars(ctx: ModuleContext) {
     const stopWidth = ctx.state.watch(`${m}.preferredWidth`, (v: unknown) => { widthOf(v); ctx.ui.invalidate(); });
     // Rails have no call grants; their menu, appearance and expansion requests arrive as events.
     const stopOpen = ctx.events.on(`${m}.open`, (e: any) => { void openFromRail(ctx, String(e?.target || "")); });
-    const stopAppearance = ctx.events.on(`${m}.appearance`, (e: any) => { void applyAppearance(ctx, { mode: e?.mode }).catch((err) => ctx.log.warn("rail appearance", errMsg(err))); });
+    const stopAppearance = ctx.events.on(`${m}.appearance`, (e: any) => { void applyAppearance(ctx, { mode: e?.mode, focusMode: e?.focusMode }).catch((err) => ctx.log.warn("rail appearance", errMsg(err))); });
     const stopExpanded = ctx.events.on(`${m}.expanded`, (e: any) => { void saveRailExpanded(ctx, m, e?.expanded === true); });
     sidebarSubscriptions.set(m, () => { stopToggle?.(); stopOpen?.(); stopAppearance?.(); stopExpanded?.(); if (typeof stopWidth === "function") stopWidth(); delete sidebarWidths[m]; });
   }
@@ -174,7 +176,7 @@ async function openFromRail(ctx: ModuleContext, target: string) {
   } catch (e) { ctx.log.warn("open from rail", target, errMsg(e)); }
   ctx.ui.invalidate();
 }
-async function applyAppearance(ctx: ModuleContext, a: { theme?: unknown; mode?: unknown }) {
+async function applyAppearance(ctx: ModuleContext, a: { theme?: unknown; mode?: unknown; focusMode?: unknown }) {
   if (a?.theme !== undefined) {
     if (!themeOptions.some(option => option.value === a.theme)) throw new Error("Invalid theme");
     await ctx.modules.call("persistence", "settings.set", { key: "appearance.theme", value: a.theme }); appearanceTheme = String(a.theme);
@@ -183,8 +185,12 @@ async function applyAppearance(ctx: ModuleContext, a: { theme?: unknown; mode?: 
     if (!modeOptions.some(option => option.value === a.mode)) throw new Error("Invalid color mode");
     await ctx.modules.call("persistence", "settings.set", { key: "appearance.mode", value: a.mode }); mode = a.mode as typeof mode;
   }
+  if (a?.focusMode !== undefined) {
+    if (typeof a.focusMode !== "boolean") throw new Error("Invalid focus mode");
+    await ctx.modules.call("persistence", "settings.set", { key: "appearance.focusMode", value: a.focusMode }); focusMode = a.focusMode;
+  }
   publishAppearance(ctx); publishSettings(); ctx.ui.invalidate();
-  return { theme: appearanceTheme, mode };
+  return { theme: appearanceTheme, mode, focusMode };
 }
 
 const COLLAPSED_ROW = 0;
@@ -257,7 +263,7 @@ function panelHeader(id: string, mode: "dock" | "float" | "window"): UiNode {
 
 function panelBody(id: string, mode: "dock" | "float" | "window"): UiNode {
   const collapsed = mode === "dock" && !!layout.collapsed[id] && !panelMotion();
-  return { type: "column", key: "panel-" + id, grow: true, bg: "panel", ...(appearanceTheme === "anime" ? { style: { radius: 16, borderWidth: 1, borderColor: "border", shadow: "lg" as const, padding: 6 } } : { style: { radius: 14, borderWidth: 1, borderColor: "glassEdge", background: "panel", padding: 4, ...dockedCard(mode === "float" ? "full" : effects) } }), children: [
+  return { type: "column", key: "panel-" + id, grow: true, bg: "panel", ...(focusMode && mode !== "float" ? { style: { background: "panel" } } : appearanceTheme === "anime" ? { style: { radius: 16, borderWidth: 1, borderColor: "border", shadow: "lg" as const, padding: 6 } } : { style: { radius: 14, borderWidth: 1, borderColor: "glassEdge", background: "panel", padding: 4, ...dockedCard(mode === "float" ? "full" : effects) } }), children: [
     ...((mode === "dock" && (layout.showPanelTitles || collapsed)) || (mode !== "dock" && layout.showPanelControls) ? [panelHeader(id, mode)] : []),
     ...(collapsed ? [] : [{ type: "slot", key: "slot", module: PANELS[id].slot, grow: true } as UiNode]),
   ] };
@@ -529,14 +535,14 @@ async function resetCustomization(ctx: ModuleContext) {
   const nextTables = normalizeTableStyle(defaultSettings["ui-tables.v1"]);
   const values: Record<string, any> = {
     "layout.v1": nextLayout, "activity-sidebar.v1": defaultSidebarButtons(), "sidebar-order.v1": defaultSidebarOrder(), "panel-sharing.v1": defaultPanelSharing(),
-    "ui-tables.v1": nextTables, ...Object.fromEntries(Object.entries(defaultSettings).filter(([key]) => key.startsWith("appearance."))), "appearance.ambientMotion": true, "appearance.effects": "reduced", "appearance.activityFps": "30",
+    "ui-tables.v1": nextTables, ...Object.fromEntries(Object.entries(defaultSettings).filter(([key]) => key.startsWith("appearance."))), "appearance.ambientMotion": true, "appearance.effects": "reduced", "appearance.focusMode": false, "appearance.activityFps": "30",
   };
   for (const [key, value] of Object.entries(values)) await ctx.modules.call("persistence", "settings.set", { key, value });
   sidebarButtons = defaultSidebarButtons(); sidebarOrder = defaultSidebarOrder(); panelSharing = defaultPanelSharing(); tableStyle = nextTables;
   groupBySpace = true; await ctx.modules.call("persistence", "settings.set", { key: "sidebar-grouping.v1", value: true });
   publishSharing(ctx);
   fontFamily = values["appearance.fontFamily"]; fontSize = values["appearance.fontSize"]; fontWeight = values["appearance.fontWeight"];
-  mode = values["appearance.mode"]; animations = animationsOf(values["appearance.animations"]); ambientMotion = values["appearance.ambientMotion"] !== false; effects = surfaceEffectsOf(values["appearance.effects"]); activityFps = activityFpsOf(values["appearance.activityFps"]); appearanceTheme = themeOf(values["appearance.theme"]); publishAppearance(ctx); panelOpacity = values["appearance.panelOpacity"];
+  mode = values["appearance.mode"]; animations = animationsOf(values["appearance.animations"]); ambientMotion = values["appearance.ambientMotion"] !== false; effects = surfaceEffectsOf(values["appearance.effects"]); focusMode = false; activityFps = activityFpsOf(values["appearance.activityFps"]); appearanceTheme = themeOf(values["appearance.theme"]); publishAppearance(ctx); panelOpacity = values["appearance.panelOpacity"];
   projectsBackground = values["appearance.projectsBackground"]; syntaxScheme = values["appearance.syntaxScheme"];
   ctx.state.set("workspace-layout.projectsBackgroundOpacity", projectsBackgroundOpacity());
   ctx.state.set("workspace-layout.sidebarButtons", sidebarButtons);
@@ -585,6 +591,7 @@ const mod: AppModule = {
     animations = animationsOf(await ctx.modules.call("persistence", "settings.get", { key: "appearance.animations" }));
     ambientMotion = (await ctx.modules.call("persistence", "settings.get", { key: "appearance.ambientMotion" })) !== false;
     effects = surfaceEffectsOf(await ctx.modules.call("persistence", "settings.get", { key: "appearance.effects" }));
+    focusMode = (await ctx.modules.call("persistence", "settings.get", { key: "appearance.focusMode" })) === true;
     activityFps = activityFpsOf(await ctx.modules.call("persistence", "settings.get", { key: "appearance.activityFps" }));
     const savedTheme = await ctx.modules.call("persistence", "settings.get", { key: "appearance.theme" });
     appearanceTheme = themeOf(savedTheme);
@@ -609,6 +616,8 @@ const mod: AppModule = {
         description: "Strength of the faint dove behind the project list. 0% hides it." },
       { key: "mode", label: "Color mode", type: "select", value: mode, options: modeOptions,
         description: "Ember follows this color mode. Sakura Twilight uses its own twilight palette." },
+      { key: "focusMode", label: "Focus mode", type: "toggle", value: focusMode,
+        description: "Removes the gaps and rounded corners around panels and rails to fit more content. Also in the expanded Workspace rail, next to Collapse." },
       { key: "animations", label: "Animations", type: "select", value: animations, options: animationOptions,
         description: "Menus, popovers, tooltips, notifications and buttons. Follow system uses fades only when Reduce Motion is on." },
       { key: "activityFps", label: "Activity animation", type: "select", value: String(activityFps), options: activityOptions,
@@ -703,6 +712,7 @@ const mod: AppModule = {
           ctx.ui.invalidate();
           return;
         }
+        if (key === "focusMode") { await applyAppearance(ctx, { focusMode: value }); return; }
         if (key === "ambientMotion") {
           if (typeof value !== "boolean") throw new Error("Invalid background motion preference");
           await ctx.modules.call("persistence", "settings.set", { key: "appearance.ambientMotion", value });
@@ -793,7 +803,7 @@ const mod: AppModule = {
     const palette = appearanceTheme === "anime" ? animePalette(panelOpacity) : emberPalette;
     const kids: UiNode[] = [{ type: "theme", key: "color-scheme", applicationIcon,
       motion: { mode: animations, activityFps, experimentalDockReveal: panelMotion(), menu: anchoredMotion, tooltip: tooltipMotion, interaction: interactionMotion },
-      chrome: { toasts: { transition: toastMotion }, window: { titlebar: "hidden", trafficLights: { ...haloTrafficLights, ...(layout.showLeftSidebar && railExpanded["left-sidebar"] !== true ? { hidden: "hover" as const } : {}) } } }, controls: { listRowHeight: listRowHeight(tableStyle), stripedRows: tableStyle.stripes, rowDividers: tableStyle.dividers }, palette, terminal: appearanceTheme === "anime" ? { light: animeTerminal, dark: animeTerminal } : emberTerminal, typography: typography(fontFamily, fontSize, fontWeight), ...(mode === "system" ? {} : { mode }),
+      chrome: { toasts: { transition: toastMotion }, window: { titlebar: "hidden", trafficLights: { ...haloTrafficLights(focusMode), ...(layout.showLeftSidebar && railExpanded["left-sidebar"] !== true ? { hidden: "hover" as const } : {}) } } }, controls: { listRowHeight: listRowHeight(tableStyle), stripedRows: tableStyle.stripes, rowDividers: tableStyle.dividers }, palette, terminal: appearanceTheme === "anime" ? { light: animeTerminal, dark: animeTerminal } : emberTerminal, typography: typography(fontFamily, fontSize, fontWeight), ...(mode === "system" ? {} : { mode }),
       syntax: editorTheme(allSchemes().find(s => s.id === syntaxScheme), palette) }];
     // One shell: no top or bottom bars. Their contents live in the Halo rails (sdk/halo-rail.ts),
     // which open Layout, Modules and Settings through this module's methods.
@@ -803,11 +813,11 @@ const mod: AppModule = {
     }
     const collapsed = collapsedPanels();
     const sidebars = (side: "left" | "right") => (side === "left" ? layout.showLeftSidebar : layout.showRightSidebar)
-      ? (contributions?.sidebars || []).filter((s) => s.side === side).map((s) => ({ type: "slot", key: `sidebar:${s.module}`, module: s.module, width: sidebarWidths[s.module] || haloSlotWidth(s.side, false), layoutTransition: sidebarMotion } as UiNode))
+      ? (contributions?.sidebars || []).filter((s) => s.side === side).map((s) => ({ type: "slot", key: `sidebar:${s.module}`, module: s.module, width: sidebarWidths[s.module] || haloSlotWidth(s.side, false, focusMode), layoutTransition: sidebarMotion } as UiNode))
       : [];
     kids.push({ type: "row", key: "workspace-content", grow: true, align: "stretch", children: [
       ...sidebars("left"),
-      { type: "column", key: "workspace-panels", grow: true, padding: 8, children: [dockArea(), ...(collapsed ? [collapsed] : [])] },
+      { type: "column", key: "workspace-panels", grow: true, padding: focusMode ? 0 : 8, children: [dockArea(), ...(collapsed ? [collapsed] : [])] },
       ...sidebars("right"),
     ] });
     for (const [id, g] of Object.entries(layout.floating)) {

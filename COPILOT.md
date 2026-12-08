@@ -1,15 +1,16 @@
 # GitHub Copilot ACP provider
 
-`copilot-acp` is an optional marketplace plugin containing `copilot-provider`. It contributes
+`copilot-acp` is an optional marketplace plugin containing `copilot-provider` and `copilot-usage`. It contributes
 GitHub Copilot to AI Chat and Background Agents through the existing provider registry. The
-provider module requests no native capabilities or RPC permissions and is never auto-enabled
-as a built-in. It requires AI Chat 0.1.7 or newer.
+provider module may start processes on the workspace machine (for the usage check) and is never
+auto-enabled as a built-in. It requires AI Chat 0.1.7 or newer.
 
 The launch profile is `copilot --acp --stdio`. This is the official CLI's native, newline-delimited
 ACP transport; no separate adapter, TCP listener, hardcoded model or approval-bypass arguments
 are added. Models and session settings come from the agent's ACP responses. Standard ACP usage
-updates use the existing context meter; this package does not invent subscription quota data
-or add a provider-specific quota bar.
+updates use the existing context meter. `copilot-usage` adds one monthly allowance bar to the
+Assistant rail: the provider starts the CLI's server mode and sends `account.getQuota`, so no model
+request is made and the CLI uses its own sign-in.
 
 ## Install and authenticate
 

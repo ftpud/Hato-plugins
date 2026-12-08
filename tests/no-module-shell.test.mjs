@@ -16,6 +16,8 @@ const ALLOWED = new Map([
   // Login/interactive-shell PATH discovery on Linux/macOS machines; Windows uses resolveWindowsExecutable.
   ['modules/services/acp/src/index.ts', 'POSIX PATH discovery; Windows uses the registry resolver'],
   ['modules/services/opencode-provider/src/index.ts', 'POSIX PATH fallback; never used on native Windows'],
+  // One read-only probe for many programs; native Windows runs the PowerShell version.
+  ['modules/services/projects/src/tools.ts', 'POSIX tool check; Windows uses PowerShell'],
   // `env -u` after login-shell initialization on Linux/macOS daemons; Windows spawns argv directly.
   ['modules/services/agent-runner/src/index.ts', 'POSIX login-shell env wrapper; Windows spawns directly'],
 ]);

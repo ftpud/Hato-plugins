@@ -88,7 +88,7 @@ function renderNode(node: Node, direction: "horizontal" | "vertical" = "vertical
     { type: "column", key: "pane", grow: true, gap: 3, padding: 4, presence: paneTransition(direction), children: [
     { type: "row", key: "tabs", gap: 3, wrap: true, children: [
       ...node.keys.map((key): UiNode => ({ type: "row", key, gap: 0, style: terminalTabStyle(node.active === key), children: [
-        { type: "button", key: "select", iconSvg: sidebarIcons.terminal, text: `${key.startsWith("md:") ? key.slice(3, key.lastIndexOf(":" )).split("/").pop() + " · block " + (Number(key.slice(key.lastIndexOf(":" ) + 1)) + 1) : "Terminal " + (all.flatMap(b => b.keys).indexOf(key) + 1)}${unread.has(key) ? " •" : ""}`,
+        { type: "button", key: "select", iconSvg: sidebarIcons.terminal, text: `${key.startsWith("md:install/") ? "Install " + key.slice(11, key.lastIndexOf(":")).replace(/^\w+\./, "") : key.startsWith("md:") ? key.slice(3, key.lastIndexOf(":" )).split("/").pop() + " · block " + (Number(key.slice(key.lastIndexOf(":" ) + 1)) + 1) : "Terminal " + (all.flatMap(b => b.keys).indexOf(key) + 1)}${unread.has(key) ? " •" : ""}`,
           action: `select:${key}`, middleClickAction: `close:${key}`, small: true, variant: "ghost", style: tabButtonStyle(node.active === key, true), disabled: locked },
         { type: "button", key: "close", text: "", iconSvg: uiIcons["x"], action: `close:${key}`, small: true, variant: "ghost",
           style: tabButtonStyle(node.active === key, true), tooltip: "Close terminal", disabled: locked },
@@ -128,6 +128,16 @@ const mod: AppModule = {
       if (typeof args?.requestId !== "string") return;
       try { await mod.methods!.runCode(ctx, args, { caller: "viewer" }); ctx.events.emit("terminal-panel.runCodeResult", { requestId: args.requestId }); }
       catch (e) { ctx.events.emit("terminal-panel.runCodeResult", { requestId: args.requestId, error: errMsg(e) }); }
+    });
+    // Settings → Tool check. Only the settings module can emit this topic; the command was shown there.
+    ctx.events.on("settings.installTool", async (a: any) => {
+      try {
+        if (typeof a?.workspaceId !== "string" || typeof a.id !== "string" || typeof a.command !== "string") return;
+        if (ws?.id !== a.workspaceId) await ctx.modules.call("workspace", "select", { workspaceId: a.workspaceId });
+        for (let i = 0; i < 100 && ws?.id !== a.workspaceId; i++) await new Promise(resolve => setTimeout(resolve, 100));
+        ctx.events.emit("terminal-panel.reveal", { workspaceId: a.workspaceId });
+        await mod.methods!.runCode(ctx, { workspaceId: a.workspaceId, path: `install/${a.id}`, block: 0, language: a.language, code: a.command }, { caller: "settings" });
+      } catch (e) { error = `Could not start the install: ${errMsg(e)}`; ctx.ui.invalidate(); }
     });
     await attachVisible(ctx);
     void checkActivity(ctx);

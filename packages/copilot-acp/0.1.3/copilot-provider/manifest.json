@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 2,
+  "id": "copilot-provider",
+  "name": "GitHub Copilot provider",
+  "kind": "service",
+  "entry": "src/index.ts",
+  "moduleApiVersion": 1,
+  "dependencies": [
+    "workspace"
+  ],
+  "calls": [
+    "workspace",
+    "cloud"
+  ],
+  "capabilities": [
+    "process.scope",
+    "ssh.connect"
+  ],
+  "provides": [
+    "ai.provider"
+  ],
+  "distribution": "marketplace",
+  "contributes": {
+    "agentProviders": [
+      {
+        "id": "copilot",
+        "name": "GitHub Copilot",
+        "profile": {
+          "id": "copilot",
+          "name": "GitHub Copilot (ACP)",
+          "executable": "copilot",
+          "args": [
+            "--acp",
+            "--stdio"
+          ]
+        },
+        "adapter": {
+          "pkg": "@github/copilot",
+          "bin": "copilot"
+        },
+        "mcpLaunch": {
+          "flag": "--additional-mcp-config",
+          "stdioType": "local",
+          "tools": [
+            "*"
+          ]
+        },
+        "platforms": {
+          "windows": {
+            "status": "untested",
+            "note": "Not yet smoke-tested on native Windows; run the Windows adapter smoke test and record the adapter version here."
+          }
+        },
+        "usageCommand": "module:limits"
+      }
+    ]
+  },
+  "version": "0.1.3",
+  "pluginPackage": "copilot-acp",
+  "pluginType": "AI providers",
+  "description": "GitHub Copilot CLI over native ACP stdio, with workspace-scoped launch, explicit CLI installation and monthly plan usage."
+}

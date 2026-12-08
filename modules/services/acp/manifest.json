@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "acp",
   "kind": "service",
   "entry": "src/index.ts",
@@ -17,13 +17,57 @@
   "stateVersion": 1,
   "description": "Agent Client Protocol client: profiles, transports, sessions, lifecycle, authentication, elicitation, config options.",
   "author": "Hato contributors",
-  "version": "0.1.29",
+  "version": "0.1.30",
   "pluginPackage": "core-acp",
   "pluginType": "AI",
   "calls": [
     "claude-provider",
     "codex-provider",
     "opencode-provider",
+    "copilot-provider",
     "cloud"
-  ]
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "node",
+        "name": "Node.js",
+        "purpose": "Runs agents and their Hato tools",
+        "commands": [
+          "node"
+        ],
+        "version": "--version",
+        "minMajor": 20,
+        "packages": {
+          "brew": "node",
+          "apt": "nodejs npm",
+          "dnf": "nodejs npm",
+          "pacman": "nodejs npm",
+          "apk": "nodejs npm",
+          "zypper": "nodejs npm",
+          "winget": "OpenJS.NodeJS.LTS"
+        },
+        "url": "https://nodejs.org/en/download"
+      },
+      {
+        "id": "npm",
+        "name": "npm",
+        "purpose": "Installs and updates agents",
+        "commands": [
+          "npm"
+        ],
+        "version": "--version",
+        "packages": {
+          "brew": "node",
+          "apt": "npm",
+          "dnf": "npm",
+          "pacman": "npm",
+          "apk": "npm",
+          "zypper": "npm",
+          "winget": "OpenJS.NodeJS.LTS"
+        },
+        "url": "https://nodejs.org/en/download"
+      }
+    ]
+  }
 }

@@ -5,6 +5,7 @@ import { exportMcpTools } from "@hato/sdk/mcp";
 import { cloudMachineId, errMsg, machinePlatformKey, projectWorkspaceId, sshConnect, sshFromProfile, sshProfileSpec, targetFor, workspaceGrant, wslLocation, type WorkspaceDescriptor } from "@hato/sdk/runtime";
 import { parseOrder } from "@hato/sdk/settings-order";
 import { baseName, isAbsolutePath } from "@hato/sdk/platform";
+import { watchToolRequests } from "./tools";
 import { groupTools, pendingGroups, projectGroups } from "./groups";
 
 interface GitInfo { isGit: boolean; topLevel: string | null; hasCommits: boolean; error?: string; checkedAt: number }
@@ -106,6 +107,7 @@ const mod: AppModule = {
   moduleApiVersion: 1,
   async activate(ctx, prev) {
     if (prev && prev.git) for (const [k, v] of prev.git) gitCache.set(k, v);
+    watchToolRequests(ctx, projectDesc);
     // First launch: register --root (or the process cwd) when no project exists.
     const list = await ctx.modules.call("persistence", "projects.list");
     if (list.length === 0) {

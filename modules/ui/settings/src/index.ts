@@ -5,6 +5,7 @@ import { parseOrder, SPACER_PREFIX } from "@hato/sdk/settings-order";
 import { uiTable, normalizeTableStyle } from "@hato/sdk/ui-table";
 import { colorControl, hostRenders, rangeControl } from "@hato/sdk/ui-controls";
 import { errMsg } from "@hato/sdk/runtime";
+import { checkTools, toolsEvent, toolsPage } from "./tools";
 import { initSetup, openSetup, setupEvent, setupModal, setupOpen, setupSnapshot } from "./setup";
 
 let open = false;
@@ -52,7 +53,7 @@ async function refresh(ctx: ModuleContext) {
 
 interface Category { key: string; title: string; module?: string; section?: SettingsSection; error?: string | null }
 function categories(ctx: ModuleContext): Category[] {
-  const result: Category[] = [{ key: "plugins", title: "Plugins" }];
+  const result: Category[] = [{ key: "plugins", title: "Plugins" }, { key: "tools", title: "Tool check" }];
   if (ctx.host.env?.info?.().uiNodes?.includes("securityPreferences")) result.push({ key: "security", title: "Security" });
   const seen = new Set<string>();
   for (const module of providers) {
@@ -70,6 +71,7 @@ function categories(ctx: ModuleContext): Category[] {
 }
 function categoryGroup(category: Category): string {
   if (category.section?.group) return category.section.group;
+  if (category.key === "tools") return "Tools & runtime";
   if (category.key === "plugins" || category.key === "security") return "Advanced";
   if (["appearance", "typography", "tables"].includes(category.section?.key || "")) return "Appearance";
   if (["panel-sharing", "workspace-chrome"].includes(category.section?.key || "")) return "Workspace";
@@ -103,6 +105,7 @@ const mod: AppModule = {
       if (selectedCategory === "plugins") marketTab("marketplace");
       void refresh(ctx);
     });
+    ctx.state.watch("projects.tools", () => { if (open && selectedCategory === "tools") ctx.ui.invalidate(); });
     ctx.events.on("workspace-layout.tableStyleChanged", () => ctx.ui.invalidate());
     selectedCategory = typeof prev?.selectedCategory === "string" ? prev.selectedCategory : "";
     // Refresh disk discovery when the plugin/settings UI loads, including newly built panels.
@@ -140,8 +143,9 @@ const mod: AppModule = {
   async open(ctx, args) {
     open = true;
     if (typeof args?.module === "string" && typeof args?.section === "string") selectedCategory = JSON.stringify([args.module, args.section]);
-    else if (args?.category === "plugins" || args?.category === "security") selectedCategory = args.category;
+    else if (args?.category === "plugins" || args?.category === "security" || args?.category === "tools") selectedCategory = args.category;
     if (args?.category || args?.module) query = "";
+    if (selectedCategory === "tools") checkTools(ctx);
     ctx.ui.invalidate(); await refresh(ctx);
   } },
   render(ctx): UiNode {
@@ -154,11 +158,12 @@ const mod: AppModule = {
       { type: "label", key: "none", text: "No matching settings.", color: "muted" },
     ] };
     // Default to the first module-contributed category (e.g. Appearance), else Plugins.
-    const active = list.find(category => category.key === selectedCategory) || list.find(c => c.section?.key === "appearance") || list.find(c => c.key !== "plugins") || list[0];
+    const active = list.find(category => category.key === selectedCategory) || list.find(c => c.section?.key === "appearance") || list.find(c => c.key !== "plugins" && c.key !== "tools") || list[0];
     selectedCategory = active.key;
     const options: UiNode[] = [
       { type: "label", key: "category-title", text: active.title, weight: "semibold" },
     ];
+    if (active.key === "tools") options.push(...toolsPage(ctx));
     if (active.key === "plugins") options.push(...pluginsPage());
     if (active.key === "security") options.push({ type: "securityPreferences", key: "trusted-security" });
     if (active.error) options.push({ type: "status", key: "category-error", text: active.error, level: "error" });
@@ -225,6 +230,12 @@ const mod: AppModule = {
     ] };
   },
   async onEvent(ctx, event) {
+    if (event.action.startsWith("tools:")) {
+      const next = toolsEvent(ctx, event.action.slice(6), event.value);
+      if (next.close) open = false;
+      if (next.category) { selectedCategory = next.category; query = ""; }
+      ctx.ui.invalidate(); return;
+    }
     if (event.action === "resetPreferences") {
       const module = String(event.value || "");
       if (providers.includes(module) && ctx.state.get<SettingsExport>(`${module}.settings`)?.resetLabel) ctx.events.emit("settings.reset", { module });
@@ -256,6 +267,7 @@ const mod: AppModule = {
     if (event.action.startsWith("plugin:")) { await pluginAction(ctx, event.action.slice(7), event.rowKey ?? event.value); return; }
     if (event.action === "selectCategory") {
       if (categories(ctx).some(category => category.key === event.value)) selectedCategory = String(event.value);
+      if (selectedCategory === "tools") checkTools(ctx);
       ctx.ui.invalidate(); return;
     }
     if (event.action === "settingAction") {

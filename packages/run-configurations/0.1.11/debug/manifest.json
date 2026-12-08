@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 2,
+  "id": "debug",
+  "name": "Debugger",
+  "kind": "service",
+  "entry": "src/index.ts",
+  "moduleApiVersion": 1,
+  "dependencies": [
+    "workspace",
+    "persistence"
+  ],
+  "calls": [
+    "workspace",
+    "persistence",
+    "run",
+    "language-service",
+    "cloud"
+  ],
+  "capabilities": [
+    "process.scope",
+    "ssh.connect",
+    "approvals.request"
+  ],
+  "runsOn": "ui",
+  "distribution": "marketplace",
+  "stateVersion": 1,
+  "description": "Debug sessions for JavaScript/TypeScript (js-debug) and Java (java-debug), with project breakpoints.",
+  "author": "Hato contributors",
+  "version": "0.1.11",
+  "pluginPackage": "run-configurations",
+  "pluginType": "Development",
+  "contributes": {
+    "tools": [
+      {
+        "id": "python",
+        "name": "Python 3",
+        "purpose": "Debugger connections and adapter downloads",
+        "optional": true,
+        "commands": [
+          "python3",
+          "python"
+        ],
+        "version": "--version",
+        "minMajor": 3,
+        "packages": {
+          "brew": "python",
+          "apt": "python3",
+          "dnf": "python3",
+          "apk": "python3",
+          "zypper": "python3",
+          "pacman": "python",
+          "winget": "Python.Python.3.13"
+        },
+        "url": "https://www.python.org/downloads/"
+      }
+    ]
+  }
+}

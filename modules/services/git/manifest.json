@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "git",
   "kind": "service",
   "entry": "src/index.ts",
@@ -19,10 +19,33 @@
   "stateVersion": 1,
   "description": "Workspace Git status, local/remote branches, safe checkout, branch creation and per-file diffs.",
   "author": "Hato contributors",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "pluginPackage": "git",
   "pluginType": "Development",
   "calls": [
     "cloud"
-  ]
+  ],
+  "contributes": {
+    "tools": [
+      {
+        "id": "git",
+        "name": "Git",
+        "purpose": "Changes, branches, history and tasks",
+        "commands": [
+          "git"
+        ],
+        "version": "--version",
+        "packages": {
+          "brew": "git",
+          "apt": "git",
+          "dnf": "git",
+          "pacman": "git",
+          "apk": "git",
+          "zypper": "git",
+          "winget": "Git.Git"
+        },
+        "url": "https://git-scm.com/downloads"
+      }
+    ]
+  }
 }
