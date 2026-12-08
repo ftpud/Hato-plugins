@@ -2,7 +2,8 @@ import { activitySidebar } from "@hato/sdk/activity-sidebar";
 import type { ModuleContext, SettingsExport, UiNode } from "@hato/sdk/types";
 
 const rail = activitySidebar("sidebar", "right");
-const providers = ["claude", "codex", "opencode"];
+// Every provider with usage in `acp.limits` has a meter whose settings live in `<provider>-usage`.
+const usageProviders = (limits: unknown): string[] => limits && typeof limits === "object" ? Object.keys(limits) : [];
 
 // Keep the shared rail renderer's layout, actions, and warning colors. Only
 // complement the displayed values for meters configured to show remaining.
@@ -30,16 +31,23 @@ function showRemaining(node: UiNode, remaining: ReadonlySet<string>, active = fa
 export default {
   ...rail,
   async activate(ctx: ModuleContext) {
-    for (const provider of providers) {
-      ctx.state.watch(`${provider}-usage.settings`, () => ctx.ui.invalidate());
-    }
+    const watched = new Set<string>();
+    const watchSettings = (limits: unknown) => {
+      for (const provider of usageProviders(limits)) {
+        if (watched.has(provider)) continue;
+        watched.add(provider);
+        ctx.state.watch(`${provider}-usage.settings`, () => ctx.ui.invalidate());
+      }
+    };
+    watchSettings(ctx.state.get("acp.limits"));
+    ctx.state.watch("acp.limits", watchSettings);
     await rail.activate?.(ctx);
   },
   render(ctx: ModuleContext): UiNode {
     // The shared rail renders synchronously, and also without a context in tests/early frames.
     const tree = rail.render!(ctx) as UiNode;
     if (!ctx?.state) return tree;
-    const remaining = new Set(providers.filter(provider => {
+    const remaining = new Set(usageProviders(ctx.state.get("acp.limits")).filter(provider => {
       const id = `${provider}-usage`;
       const settings = ctx.state.get(`${id}.settings`) as SettingsExport | undefined;
       const field = settings?.sections.find(section => section.key === id)
