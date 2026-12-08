@@ -10,11 +10,17 @@ async function checked(run: Run, args: string[], action: string) {
 }
 
 export async function listBranches(run: Run) {
-  const repo = await run(["rev-parse", "--is-inside-work-tree"]);
+  // Started together: on a remote machine each program start can take a second.
+  const [repo, current, head, result, remotes] = await Promise.all([
+    run(["rev-parse", "--is-inside-work-tree"]),
+    run(["symbolic-ref", "-q", "HEAD"]),
+    run(["rev-parse", "--short", "--verify", "HEAD"]),
+    run(["for-each-ref", "--sort=refname", "--format=%(refname)%00%(objectname:short)%00%(symref)%00%(upstream)%00%(worktreepath)%00", "refs/heads/", "refs/remotes/"]),
+    run(["remote"]),
+  ]);
   if (repo.code !== 0 || repo.stdout.trim() !== "true") return { repo: false, current: null, head: null, local: [], remote: [], remotes: [] };
-  const current = await run(["symbolic-ref", "-q", "HEAD"]);
-  const head = await run(["rev-parse", "--short", "--verify", "HEAD"]);
-  const result = await checked(run, ["for-each-ref", "--sort=refname", "--format=%(refname)%00%(objectname:short)%00%(symref)%00%(upstream)%00%(worktreepath)%00", "refs/heads/", "refs/remotes/"], "List branches");
+  if (result.code !== 0) throw new Error(message(result, "List branches"));
+  if (remotes.code !== 0) throw new Error(message(remotes, "List remotes"));
   if (result.truncated) throw new Error("Branch list is too large; Git output was truncated.");
   const currentRef = current.code === 0 ? current.stdout.trim() : null;
   const local: GitBranch[] = [], remote: GitBranch[] = [];
@@ -30,7 +36,6 @@ export async function listBranches(run: Run) {
   if (currentRef?.startsWith("refs/heads/") && !local.some(b => b.ref === currentRef)) {
     local.unshift({ ref: currentRef, name: currentRef.slice(11), commit: null, current: true, upstream: null, worktree: null, unborn: true });
   }
-  const remotes = await checked(run, ["remote"], "List remotes");
   return { repo: true, current: currentRef?.slice(11) || null, head: head.code === 0 ? head.stdout.trim() : null, local, remote,
     remotes: remotes.stdout.trim().split("\n").filter(Boolean) };
 }

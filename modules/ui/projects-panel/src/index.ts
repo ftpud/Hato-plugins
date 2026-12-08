@@ -330,9 +330,14 @@ const mod: AppModule = {
       ctx.events.on(`${rail}.addProject`, () => { void mod.onEvent!(ctx, { action: "showAdd" } as any); });
       ctx.events.on(`${rail}.selectGroup`, (e: any) => { if (typeof e?.id === "string") void groups.event(ctx, { action: "groups.tab", value: e.id } as any).then(() => publishRail(ctx)); });
     }
-    // Keep +/− counts current: git operations and the visible Git panel's status refresh.
-    for (const topic of ["git.changed", "git-panel.statusChanged", "files.changed"])
-      ctx.events.on(topic, (e: any) => { if (typeof e?.workspaceId === "string") scheduleStats(ctx, e.workspaceId); });
+    // Keep +/− counts current: Git operations and file changes.
+    // The selected workspace's file changes also arrive as `git.changed`; count them once.
+    for (const topic of ["git.changed", "files.changed"])
+      ctx.events.on(topic, (e: any) => {
+        if (typeof e?.workspaceId !== "string") return;
+        if (topic === "files.changed" && e.workspaceId === (ctx.state.get("workspace.selected") as any)?.id) return;
+        scheduleStats(ctx, e.workspaceId);
+      });
     if (prev?.diffStats) diffStats = prev.diffStats;
     await Promise.all([reload(ctx), groups.activate(ctx)]);
     void loadCloudHosts(ctx).then(() => ctx.ui.invalidate(), () => {});

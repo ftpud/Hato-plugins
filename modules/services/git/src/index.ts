@@ -4,7 +4,7 @@
 import { fileWatch } from "@hato/sdk/file-watch";
 import type { AppModule, ModuleContext, RunResult } from "@hato/sdk/types";
 import { targetFor, withWorkspace, workspaceGrant, type WorkspaceDescriptor } from "@hato/sdk/runtime";
-import { parseNumstat, parseStatus } from "./status";
+import { parseBranchStatus, parseNumstat, parseStatus } from "./status";
 import { unifiedPatch } from "@hato/sdk/text-diff";
 import { listBranches, checkoutBranch, createBranch, renameBranch, deleteBranch, publishBranch, setBranchUpstream } from "./branches";
 
@@ -38,16 +38,46 @@ function fail(r: RunResult, what: string): never {
   throw new Error(`${what} failed (exit ${r.code}): ${(r.stderr || r.stdout).trim().slice(0, 600)}`);
 }
 
-async function checkedBase(ctx: ModuleContext, d: WorkspaceDescriptor, value: string) {
-  if (!/^[0-9a-f]{40,64}$/.test(value)) throw new Error("Invalid comparison commit");
-  const r = await git(ctx, d, ["rev-parse", "--verify", `${value}^{commit}`]);
-  if (r.code !== 0) fail(r, "Resolve comparison commit");
-  return r.stdout.trim();
+// Starting a program on a remote machine can take a second (each one is a `wsl.exe` launch for WSL),
+// so reads below start independent commands together and avoid lookups they can do without.
+
+/** Workspace path inside its repository ("" at the top); null outside one. */
+const prefixes = new Map<string, string>();
+async function repoPrefix(ctx: ModuleContext, d: WorkspaceDescriptor): Promise<string | null> {
+  const key = `${d.id}|${d.machineId}|${d.rootAbsolutePath}`;
+  const known = prefixes.get(key);
+  if (known !== undefined) return known;
+  const r = await git(ctx, d, ["rev-parse", "--show-prefix"]);
+  if (r.code !== 0) return null;
+  const prefix = r.stdout.trim();
+  prefixes.set(key, prefix);
+  return prefix;
 }
 
-async function base(ctx: ModuleContext, d: WorkspaceDescriptor) {
+/** A failed command may mean the repository moved or was removed: look its prefix up again. */
+async function stillRepo(ctx: ModuleContext, d: WorkspaceDescriptor) {
+  prefixes.delete(`${d.id}|${d.machineId}|${d.rootAbsolutePath}`);
+  return await repoPrefix(ctx, d) !== null;
+}
+
+/** `git diff` against HEAD, or against the empty tree before the first commit. */
+async function diffHead(ctx: ModuleContext, d: WorkspaceDescriptor, options: string[], paths: string[]): Promise<RunResult> {
+  const r = await git(ctx, d, ["diff", ...options, "HEAD", "--", ...paths]);
+  if (r.code === 0) return r;
   const head = await git(ctx, d, ["rev-parse", "--verify", "-q", "HEAD"]);
-  return head.code === 0 ? "HEAD" : EMPTY_TREE;
+  return head.code === 0 ? r : git(ctx, d, ["diff", ...options, EMPTY_TREE, "--", ...paths]);
+}
+
+const statusArgs = (path: string) => ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", path];
+
+/** `work` on each item, at most 8 at a time; results in order. */
+async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(8, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await work(items[i]); }
+  }));
+  return out;
 }
 
 function cleanRel(p: any): string {
@@ -81,9 +111,21 @@ async function readSeen(ctx: ModuleContext, grant: string, path: string, st: See
 }
 const missing = (s: Seen) => s.size < 0;
 
-async function headText(ctx: ModuleContext, d: WorkspaceDescriptor, repoPath: string): Promise<string | null> {
-  const r = await git(ctx, d, ["show", `HEAD:${repoPath}`], MAX_SNAPSHOT_BYTES);
+async function headText(ctx: ModuleContext, d: WorkspaceDescriptor, path: string): Promise<string | null> {
+  const r = await git(ctx, d, ["cat-file", "blob", `HEAD:./${path}`], MAX_SNAPSHOT_BYTES);
   return r.code === 0 && !r.truncated ? r.stdout : null;
+}
+
+/** Patch adding an untracked file. Read through the file system (no program start); Git handles
+ *  what that cannot show (large or binary files). */
+async function untrackedPatch(ctx: ModuleContext, d: WorkspaceDescriptor, path: string, limit = MAX_PATCH_BYTES): Promise<RunResult> {
+  if (d.location !== "local") try {
+    const grant = (await workspaceGrant(ctx, d, "fs")).grant;
+    const st = await statSeen(ctx, grant, path);
+    const seen = await readSeen(ctx, grant, path, st);
+    if (seen.text) return { code: 1, signal: null, stdout: unifiedPatch(path, null, seen.text), stderr: "", truncated: false };
+  } catch { /* let Git report it */ }
+  return git(ctx, d, ["diff", "--no-index", "--no-ext-diff", "--", "/dev/null", path], limit);
 }
 
 function filePatch(path: string, before: Seen | null, after: Seen): string {
@@ -104,10 +146,8 @@ function setLatest(ctx: ModuleContext, workspaceId: string, next: Latest) {
 
 async function computeLatest(ctx: ModuleContext, workspaceId: string): Promise<any> {
   const d = await desc(ctx, workspaceId);
-  const prefixR = await git(ctx, d, ["rev-parse", "--show-prefix"]);
-  if (prefixR.code !== 0) return { workspaceId: d.id, repo: false, document: null, files: [], at: null, baseline: false, empty: true };
-  const prefix = prefixR.stdout.trim();
-  const st = await git(ctx, d, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."]);
+  const [prefix, st] = await Promise.all([repoPrefix(ctx, d), git(ctx, d, statusArgs("."))]);
+  if (prefix === null || (st.code !== 0 && !await stillRepo(ctx, d))) return { workspaceId: d.id, repo: false, document: null, files: [], at: null, baseline: false, empty: true };
   if (st.code !== 0) fail(st, "git status");
   const changes = parseStatus(st.stdout).filter(c => c.path.startsWith(prefix)).map(c => ({ ...c, path: c.path.slice(prefix.length) }));
   const kinds = new Map(changes.map(c => [c.path, c.kind]));
@@ -118,14 +158,15 @@ async function computeLatest(ctx: ModuleContext, workspaceId: string): Promise<a
   // a same-size file whose mtime is near the newest one is re-read (compared on the file
   // system's own clock, which also holds for SSH workspaces).
   const stats = new Map<string, Seen>();
-  for (const path of candidates) stats.set(path, await statSeen(ctx, grant, path));
+  const paths = [...candidates];
+  (await each(paths, path => statSeen(ctx, grant, path))).forEach((seen, i) => stats.set(paths[i], seen));
   const newestMtime = Math.max(0, ...[...stats.values()].map(x => x.mtime ?? 0));
   const current = new Map<string, Seen>();
-  for (const [path, st] of stats) {
+  await each([...stats], async ([path, st]) => {
     const before = snap?.get(path);
     const unchanged = before && before.size === st.size && before.mtime === st.mtime && st.mtime !== null && st.mtime < newestMtime - 2;
     current.set(path, unchanged ? before : await readSeen(ctx, grant, path, st));
-  }
+  });
 
   // First look at this workspace: no previous version to compare with, so show the most
   // recently modified changed file against HEAD.
@@ -135,7 +176,7 @@ async function computeLatest(ctx: ModuleContext, workspaceId: string): Promise<a
     let text = "";
     if (newest) {
       const [path, after] = newest;
-      const base = kinds.get(path) === "untracked" || kinds.get(path) === "added" ? null : await headText(ctx, d, prefix + path);
+      const base = kinds.get(path) === "untracked" || kinds.get(path) === "added" ? null : await headText(ctx, d, path);
       text = filePatch(path, base === null ? null : { size: base.length, mtime: null, text: base, binary: false }, after);
     }
     const result: Latest = { document: text ? await ctx.host.ui.documentOpen(d.id, text, "diff", { path: "latest.diff" }) : null,
@@ -151,7 +192,7 @@ async function computeLatest(ctx: ModuleContext, workspaceId: string): Promise<a
     let prev: Seen | null = before ?? null;
     if (!before) {
       // Newly changed since the last look: its previous version is the committed one.
-      const base = kinds.get(path) === "untracked" ? null : await headText(ctx, d, prefix + path);
+      const base = kinds.get(path) === "untracked" ? null : await headText(ctx, d, path);
       prev = base === null ? null : { size: base.length, mtime: null, text: base, binary: false };
     }
     const patch = filePatch(path, prev, after);
@@ -165,6 +206,32 @@ async function computeLatest(ctx: ModuleContext, workspaceId: string): Promise<a
   }
   const result = latest.get(d.id)!;
   return { workspaceId: d.id, repo: true, ...result };
+}
+
+const statusQueue = new Map<string, Promise<any>>();
+async function readStatus(ctx: ModuleContext, workspaceId: string) {
+  const d = await desc(ctx, workspaceId);
+  // Porcelain and numstat paths are repo-root relative; the workspace may be a subdirectory.
+  const [prefix, st, ns] = await Promise.all([
+    repoPrefix(ctx, d),
+    git(ctx, d, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--", "."]),
+    git(ctx, d, ["diff", "--numstat", "-z", "-M", "HEAD", "--", "."]),
+  ]);
+  if (prefix === null || (st.code !== 0 && !await stillRepo(ctx, d))) return { workspaceId: d.id, repo: false, branch: null, files: [] };
+  if (st.code !== 0) fail(st, "git status");
+  const rel = (p: string | null) => p == null ? null : p.startsWith(prefix) ? p.slice(prefix.length) : null;
+  const { initial, changes, ...branch } = parseBranchStatus(st.stdout);
+  const files = changes.flatMap((f) => {
+    const path = rel(f.path);
+    return path ? [{ ...f, path, origPath: rel(f.origPath) }] : [];
+  });
+  // Before the first commit there is no HEAD to compare with.
+  const numstat = initial ? await git(ctx, d, ["diff", "--numstat", "-z", "-M", EMPTY_TREE, "--", "."]) : ns;
+  if (numstat.code === 0) {
+    const counts = parseNumstat(numstat.stdout);
+    for (const f of files) Object.assign(f, counts.get(prefix + f.path) || {});
+  }
+  return { workspaceId: d.id, repo: true, ...branch, truncated: st.truncated, files };
 }
 
 let watchers: ReturnType<typeof fileWatch>[] = [];
@@ -261,30 +328,15 @@ const mod: AppModule = {
       return { workspaceId: d.id, ...await listBranches(args => git(ctx, d, args)) };
     },
     /** Changed files in the working tree (staged, unstaged and untracked) with line counts. */
-    async status(ctx, a) {
-      const d = await desc(ctx, a.workspaceId);
-      const prefixR = await git(ctx, d, ["rev-parse", "--show-prefix"]);
-      if (prefixR.code !== 0) return { workspaceId: d.id, repo: false, branch: null, files: [] };
-      // Porcelain and numstat paths are repo-root relative; the workspace may be a subdirectory.
-      const prefix = prefixR.stdout.trim();
-      const rel = (p: string | null) => p == null ? null : p.startsWith(prefix) ? p.slice(prefix.length) : null;
-      const branchR = await git(ctx, d, ["symbolic-ref", "--short", "-q", "HEAD"]);
-      const st = await git(ctx, d, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."]);
-      if (st.code !== 0) fail(st, "git status");
-      const files = parseStatus(st.stdout).flatMap((f) => {
-        const path = rel(f.path);
-        return path ? [{ ...f, path, origPath: rel(f.origPath) }] : [];
-      });
-      const ns = await git(ctx, d, ["diff", "--numstat", "-z", "-M", await base(ctx, d), "--", "."]);
-      if (ns.code === 0) {
-        const counts = parseNumstat(ns.stdout);
-        for (const f of files) Object.assign(f, counts.get(prefix + f.path) || {});
-      }
-      const upstream = await git(ctx, d, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
-      const distance = upstream.code === 0 ? await git(ctx, d, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) : null;
-      const [ahead, behind] = distance?.code === 0 ? distance.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      return { workspaceId: d.id, repo: true, branch: branchR.code === 0 ? branchR.stdout.trim() : "(detached)", upstream: upstream.code === 0 ? upstream.stdout.trim() : null,
-        ahead, behind, truncated: st.truncated, files };
+    status(ctx, a) {
+      // One change refreshes several panels at once: callers share a run that has not started yet
+      // (never one already reading the working tree, which may predate their change).
+      const id = String(a.workspaceId);
+      const waiting = statusQueue.get(id);
+      if (waiting) return waiting;
+      const run = new Promise<void>(resolve => setTimeout(resolve, 50)).then(() => { statusQueue.delete(id); return readStatus(ctx, id); });
+      statusQueue.set(id, run);
+      return run;
     },
 
     /** A file's committed (HEAD) text for editor change markers. `tracked: false` for files not in
@@ -292,13 +344,9 @@ const mod: AppModule = {
     async headText(ctx, a) {
       const d = await desc(ctx, a.workspaceId);
       const path = cleanRel(a.path);
-      const prefixR = await git(ctx, d, ["rev-parse", "--show-prefix"]);
-      if (prefixR.code !== 0) return { workspaceId: d.id, path, tracked: false, text: null };
-      const repoPath = prefixR.stdout.trim() + path;
-      const exists = await git(ctx, d, ["cat-file", "-e", `HEAD:${repoPath}`]);
-      if (exists.code !== 0) return { workspaceId: d.id, path, tracked: false, text: null };
-      const text = await headText(ctx, d, repoPath);
-      return { workspaceId: d.id, path, tracked: true, text: text !== null && text.includes("\u0000") ? null : text };
+      const r = await git(ctx, d, ["cat-file", "blob", `HEAD:./${path}`], MAX_SNAPSHOT_BYTES);
+      if (r.code !== 0) return { workspaceId: d.id, path, tracked: false, text: null };
+      return { workspaceId: d.id, path, tracked: true, text: r.truncated || r.stdout.includes("\u0000") ? null : r.stdout };
     },
 
     /** Open a task file or its fixed-baseline patch in the workspace's main viewer. */
@@ -320,17 +368,20 @@ const mod: AppModule = {
         comparison = await ctx.modules.call("persistence", "settings.get", { key: `git.taskBase.${d.id}` });
         if (!comparison) throw new Error("This task has no fixed baseline");
       }
-      const st = await git(ctx, d, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", path]);
+      if (comparison && !/^[0-9a-f]{40,64}$/.test(comparison)) throw new Error("Invalid comparison commit");
+      const options = ["--no-ext-diff", "-M"];
+      const patch = (paths: string[]) => comparison ? git(ctx, d, ["diff", ...options, `${comparison}^{commit}`, "--", ...paths]) : diffHead(ctx, d, options, paths);
+      // Nearly every file needs just these two; untracked files and renames need one more.
+      const [st, direct] = await Promise.all([git(ctx, d, statusArgs(path)), patch([path])]);
       if (st.code !== 0) fail(st, "git status");
       const change = parseStatus(st.stdout)[0];
-      const prefix = (await git(ctx, d, ["rev-parse", "--show-prefix"])).stdout.trim();
-      const orig = change?.origPath?.startsWith(prefix) ? change.origPath.slice(prefix.length) : null;
-      let r: RunResult;
+      let r = direct;
       if (change?.kind === "untracked") {
-        r = await git(ctx, d, ["diff", "--no-index", "--no-ext-diff", "--", "/dev/null", path]);
+        r = await untrackedPatch(ctx, d, path);
         if (r.code !== 0 && r.code !== 1) fail(r, "git diff --no-index");
       } else {
-        r = await git(ctx, d, ["diff", "--no-ext-diff", "-M", (comparison ? await checkedBase(ctx, d, comparison) : await base(ctx, d)), "--", ...(orig ? [orig] : []), path]);
+        const prefix = change?.origPath ? await repoPrefix(ctx, d) : null;
+        if (prefix !== null && change!.origPath!.startsWith(prefix)) r = await patch([change!.origPath!.slice(prefix.length), path]);
         if (r.code !== 0) fail(r, "git diff");
       }
       const text = r.stdout;
@@ -354,23 +405,27 @@ const mod: AppModule = {
     /** One patch of every working-tree change against HEAD (tracked, staged and untracked). */
     async diffAll(ctx, a) {
       const d = await desc(ctx, a.workspaceId);
-      const prefixR = await git(ctx, d, ["rev-parse", "--show-prefix"]);
-      if (prefixR.code !== 0) return { workspaceId: d.id, repo: false, document: null, files: 0, empty: true, truncated: false };
-      const prefix = prefixR.stdout.trim();
-      const tracked = await git(ctx, d, ["diff", "--no-ext-diff", "-M", await base(ctx, d), "--", "."]);
+      const [prefix, tracked, st] = await Promise.all([repoPrefix(ctx, d), diffHead(ctx, d, ["--no-ext-diff", "-M"], ["."]), git(ctx, d, statusArgs("."))]);
+      if (prefix === null || (st.code !== 0 && !await stillRepo(ctx, d))) return { workspaceId: d.id, repo: false, document: null, files: 0, empty: true, truncated: false };
       if (tracked.code !== 0) fail(tracked, "git diff");
-      let text = tracked.stdout, truncated = tracked.truncated;
-      const st = await git(ctx, d, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."]);
       if (st.code !== 0) fail(st, "git status");
+      let text = tracked.stdout, truncated = tracked.truncated;
       const changes = parseStatus(st.stdout);
       const maxUntracked = Math.min(Math.max(Number(a.maxUntracked) || 100, 0), 500);
       const untracked = changes.filter(c => c.kind === "untracked" && c.path.startsWith(prefix)).map(c => c.path.slice(prefix.length));
-      for (const path of untracked.slice(0, maxUntracked)) {
-        if (text.length >= MAX_PATCH_BYTES) { truncated = true; break; }
-        const r = await git(ctx, d, ["diff", "--no-index", "--no-ext-diff", "--", "/dev/null", path], MAX_PATCH_BYTES - text.length);
-        if (r.code !== 0 && r.code !== 1) continue;
-        if (r.stdout) text += (text && !text.endsWith("\n") ? "\n" : "") + r.stdout;
+      let size = text.length;
+      const patches = await each(untracked.slice(0, maxUntracked), async path => {
+        if (size >= MAX_PATCH_BYTES) { truncated = true; return ""; }
+        const r = await untrackedPatch(ctx, d, path, MAX_PATCH_BYTES - size);
+        if (r.code !== 0 && r.code !== 1) return "";
+        size += r.stdout.length;
         truncated ||= r.truncated;
+        return r.stdout;
+      });
+      for (const patch of patches) {
+        if (!patch) continue;
+        if (text.length + patch.length > MAX_PATCH_BYTES) { truncated = true; break; }
+        text += (text && !text.endsWith("\n") ? "\n" : "") + patch;
       }
       if (untracked.length > maxUntracked) truncated = true;
       const key = `${d.id}|*all*`;

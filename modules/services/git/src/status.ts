@@ -23,6 +23,13 @@ function kindOf(x: string, y: string): ChangeKind {
   return "modified";
 }
 
+function gitChange(x: string, y: string, path: string, origPath: string | null): GitChange {
+  return { path, origPath, index: x, worktree: y, kind: kindOf(x, y),
+    staged: x !== " " && x !== "?", unstaged: y !== " ",
+    additions: null, deletions: null, binary: false };
+}
+const byPath = (a: GitChange, b: GitChange) => a.path.localeCompare(b.path);
+
 export function parseStatus(out: string): GitChange[] {
   const parts = out.split("\0");
   const changes: GitChange[] = [];
@@ -33,12 +40,43 @@ export function parseStatus(out: string): GitChange[] {
     if (x === "!") continue;
     let origPath: string | null = null;
     if (x === "R" || x === "C" || y === "R" || y === "C") origPath = parts[++i] || null;
-    const kind = kindOf(x, y);
-    changes.push({ path, origPath, index: x, worktree: y, kind,
-      staged: x !== " " && x !== "?", unstaged: y !== " ",
-      additions: null, deletions: null, binary: false });
+    changes.push(gitChange(x, y, path, origPath));
   }
-  return changes.sort((a, b) => a.path.localeCompare(b.path));
+  return changes.sort(byPath);
+}
+
+export interface BranchStatus {
+  /** No commit yet. */ initial: boolean;
+  branch: string;
+  /** The upstream and distance to it; null and 0 when there is none or it is gone. */
+  upstream: string | null; ahead: number; behind: number;
+  changes: GitChange[];
+}
+/** `git status --porcelain=v2 --branch -z`: branch, upstream distance and changes in one command. */
+export function parseBranchStatus(out: string): BranchStatus {
+  const result: BranchStatus = { initial: false, branch: "(detached)", upstream: null, ahead: 0, behind: 0, changes: [] };
+  let upstream: string | null = null;
+  const parts = out.split("\0");
+  // Paths can contain spaces: they are whatever follows a fixed number of fields.
+  const fields = { "1": 8, "2": 9, u: 10 } as Record<string, number>;
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i], type = entry[0];
+    if (type === "#") {
+      const [, key, ...value] = entry.split(" ");
+      if (key === "branch.oid") result.initial = value[0] === "(initial)";
+      else if (key === "branch.head") result.branch = value.join(" ");
+      else if (key === "branch.upstream") upstream = value.join(" ");
+      else if (key === "branch.ab") Object.assign(result, { upstream, ahead: Math.abs(Number(value[0])), behind: Math.abs(Number(value[1])) });
+    } else if (type === "?") result.changes.push(gitChange("?", "?", entry.slice(2), null));
+    else if (fields[type]) {
+      const words = entry.split(" "), path = words.slice(fields[type]).join(" ");
+      const [x, y] = words[1].replace(/\./g, " ");
+      const origPath = type === "2" ? parts[++i] || null : null;
+      if (path) result.changes.push(gitChange(x, y, path, origPath));
+    }
+  }
+  result.changes.sort(byPath);
+  return result;
 }
 
 /** Map of path -> line counts from `git diff --numstat -z` (renames keyed by the new path). */
