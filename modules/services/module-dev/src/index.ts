@@ -17,6 +17,11 @@ const grantRead = (ctx: ModuleContext) => (srcRead ??= ctx.host.capabilities.req
 const grantWrite = (ctx: ModuleContext) => (srcWrite ??= ctx.host.capabilities.request({ kind: "source", write: true }).then((g) => g.grant).catch((e) => { srcWrite = null; throw e; }));
 const grantShared = (ctx: ModuleContext) => (shared ??= ctx.host.capabilities.request({ kind: "fs", root: ctx.host.env.info().sharedDir, write: true }).then((g) => g.grant).catch((e) => { shared = null; throw e; }));
 
+function isInstalledRuntime(ctx: ModuleContext, repoRoot: string): boolean {
+  const normalize = (path: string) => path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return normalize(repoRoot) === `${normalize(ctx.host.env.info().dataDir)}/runtime/plugins`;
+}
+
 async function moduleDir(ctx: ModuleContext, id: string): Promise<string> {
   if (!/^[a-z0-9][a-z0-9._-]{0,47}$/i.test(id)) throw new Error("Invalid module ID");
   const d: any = await ctx.host.modules.describe(id);
@@ -157,6 +162,10 @@ async function readSrc(ctx: ModuleContext, rel: string): Promise<string | null> 
 /** Run esbuild for a module (output to stdout). Does not stage anything. */
 async function compile(ctx: ModuleContext, id: string): Promise<{ ok: boolean; code: string; diagnostics: string; ms: number; error?: string; unavailable?: boolean }> {
   const info = await ctx.host.modules.sourceInfo();
+  if (isInstalledRuntime(ctx, info.repoRoot)) {
+    return { ok: false, code: "", diagnostics: "", ms: 0, unavailable: true,
+      error: "Update installed plugins through Settings → Plugins." };
+  }
   if (!info.buildTool) return { ok: false, code: "", diagnostics: "", ms: 0, error: "esbuild is not installed in the repository (run `npm ci`)" };
   const d: any = await ctx.host.modules.describe(id);
   let dir: string;
@@ -214,8 +223,8 @@ const updates = new Map<string, UpdateInfo>();
 let scanning: Promise<UpdateInfo[]> | null = null;
 
 async function fingerprint(ctx: ModuleContext, id: string): Promise<string> {
-  const g = await grantRead(ctx);
   const dir = await moduleDir(ctx, id);
+  const g = await grantRead(ctx);
   const files: string[] = [];
   await listTree(ctx, g, dir, files);
   const parts: string[] = [];
@@ -229,6 +238,7 @@ async function scan(ctx: ModuleContext, full: boolean): Promise<UpdateInfo[]> {
   if (scanning) return scanning;
   scanning = (async () => {
     const mods: any[] = await ctx.host.modules.list();
+    const installedRuntime = isInstalledRuntime(ctx, (await ctx.host.modules.sourceInfo()).repoRoot);
     let changed = false;
     const known = new Set(mods.map(m => m.id));
     for (const id of updates.keys()) if (!known.has(id)) { updates.delete(id); changed = true; }
@@ -236,7 +246,9 @@ async function scan(ctx: ModuleContext, full: boolean): Promise<UpdateInfo[]> {
       const prev = updates.get(m.id);
       const activeHash = m.active ? m.active.sha256 : null;
       let fp = "";
-      try { fp = await fingerprint(ctx, m.id); } catch { fp = "?"; }
+      if (!installedRuntime) {
+        try { fp = await fingerprint(ctx, m.id); } catch { fp = "?"; }
+      }
       if (!full && prev && prev.fingerprint === fp && prev.activeHash === activeHash) continue;
       const c = await compile(ctx, m.id).catch((e) => ({ unavailable: false, ok: false, code: "", diagnostics: "", ms: 0, error: errMsg(e) }));
       let builtHash: string | null = null;
@@ -292,6 +304,7 @@ const mod: AppModule = {
       const env = ctx.host.env.info();
       const source = await ctx.host.modules.sourceInfo();
       return { ...d, runtime: { repoRoot: env.repoRoot, modulesRoot: source.modulesRoot, buildTool: source.buildTool,
+        installedRuntime: isInstalledRuntime(ctx, source.repoRoot),
         pluginsDir: `${env.dataDir}/plugins`, artifactsDir: `${env.dataDir}/artifacts`, dataDir: env.dataDir },
         lastBuild: lastBuild.get(String(a.id)) || null };
     },

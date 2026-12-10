@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "app-updates",
+  "kind": "service",
+  "entry": "src/index.ts",
+  "moduleApiVersion": 1,
+  "dependencies": [
+    "persistence"
+  ],
+  "capabilities": [
+    "net.fetch",
+    "ui.openUrl"
+  ],
+  "calls": [
+    "persistence"
+  ],
+  "stateVersion": 1,
+  "description": "Checks published Hato releases for a newer desktop build and links to its release page.",
+  "author": "Hato contributors",
+  "version": "0.1.85",
+  "pluginPackage": "foundation",
+  "pluginType": "System"
+}

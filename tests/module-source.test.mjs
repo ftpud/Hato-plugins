@@ -28,3 +28,26 @@ test("other denials are not hidden", async () => {
   const denied = Object.assign(new Error("grant does not allow file access"), { code: "EPERM" });
   await assert.rejects(mod.methods.readSource(context("", denied), { id: "viewer" }), { code: "EPERM" });
 });
+
+for (const buildTool of [null, "C:/checkout/esbuild.exe"]) {
+  test(`installed Windows bundles skip source builds (buildTool ${buildTool})`, async () => {
+    const ctx = {
+      host: {
+        env: { info: () => ({ dataDir: "C:/Users/bober/AppData/Roaming/Hato" }) },
+        modules: {
+          sourceInfo: async () => ({ repoRoot: "C:/Users/bober/AppData/Roaming/Hato/runtime\\plugins", buildTool }),
+          list: async () => [{ id: "viewer", kind: "ui", active: { sha256: "active" } }],
+        },
+        capabilities: { request: async () => assert.fail("installed runtime requested a source or build grant") },
+      },
+      events: { emit() {} },
+    };
+    const scan = await mod.methods.scanUpdates(ctx, { full: true });
+    assert.deepEqual(scan.available, []);
+    assert.deepEqual(scan.errors, []);
+    assert.equal(scan.modules[0].status, "source-unavailable");
+    const result = await mod.methods.buildAndActivate(ctx, { id: "viewer" });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /Settings → Plugins/);
+  });
+}

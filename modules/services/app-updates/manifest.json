@@ -17,7 +17,7 @@
   "stateVersion": 1,
   "description": "Checks published Hato releases for a newer desktop build and links to its release page.",
   "author": "Hato contributors",
-  "version": "0.1.84",
+  "version": "0.1.85",
   "pluginPackage": "foundation",
   "pluginType": "System"
 }
