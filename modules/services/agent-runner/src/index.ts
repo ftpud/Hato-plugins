@@ -310,6 +310,11 @@ function instructionContext(s:AgentSession,current:Instruction[]) {
   const index=current.length?`[Hato instructions in effect: ${current.map(i=>`${i.label} #${i.digest}`).join("; ")}. ${lazy?"skills_read returns the current text and fingerprint of any of these; use it when you need a skill or no longer have the text":"If you no longer have one of these texts with that fingerprint in your context, ask the user to resend it"}.]`:"";
   return {preamble:parts.join("\n\n"),index,digests:Object.fromEntries(current.map(i=>[i.path,i.digest]))};
 }
+/** `mcps` with each server's `Authorization` header replaced by the value in `auth` (by server id). */
+function withAuthorization(mcps:any[],auth:any):any[] {
+  if(!auth||typeof auth!=="object")return mcps;
+  return mcps.map(m=>typeof auth[m.id]==="string"&&Array.isArray(m.headers)?{...m,headers:[...m.headers.filter((h:any)=>String(h.name).toLowerCase()!=="authorization"),{name:"Authorization",value:auth[m.id]}]}:m);
+}
 async function stop(ctx:ModuleContext,id:string) {
   const s=session(id), c=live.get(id);
   if(c) {
@@ -678,6 +683,13 @@ const mod:AppModule={
       const s=session(a.id),text=String(a.text||"").trim(),images=imageAttachments(a.images);
       if((!text&&!images.length)||text.length>128*1024)throw new Error("Prompt is empty or too large");
       if(a.currentTurnOnly===true && s.status!=="busy" && s.status!=="waiting")return {promptRequired:true};
+      // Refreshed OAuth headers from the desktop: an idle agent restarts (resuming its session) so
+      // its MCP servers stop receiving the expired token; a busy one picks them up on its next start.
+      const mcps=withAuthorization(s.mcps,a.authorization);
+      if(JSON.stringify(mcps)!==JSON.stringify(s.mcps)) {
+        s.mcps=mcps;
+        if(live.has(s.id)&&s.status==="ready")await stop(ctx,s.id);else await persist(ctx,s);
+      }
       const c=await start(ctx,s);
       if(images.length&&!s.promptImages)throw new Error(`${s.profile.name} does not support image prompts. Choose a provider with image support.`);
       if(s.status==="busy"||s.status==="waiting") {
@@ -724,8 +736,7 @@ const mod:AppModule={
       // The desktop's current daemon binary and home: an earlier build's copy may be gone.
       if(s.daemon&&typeof a.daemon?.bin==="string"&&typeof a.daemon?.dir==="string")s.daemon={bin:a.daemon.bin,dir:a.daemon.dir};
       // Refreshed OAuth headers from the desktop replace the expired ones before reconnecting.
-      const auth=a.authorization&&typeof a.authorization==="object"?a.authorization:{};
-      s.mcps=(s.mcps as any[]).map(m=>typeof auth[m.id]==="string"&&Array.isArray(m.headers)?{...m,headers:[...m.headers.filter((h:any)=>String(h.name).toLowerCase()!=="authorization"),{name:"Authorization",value:auth[m.id]}]}:m);
+      s.mcps=withAuthorization(s.mcps,a.authorization);
       // Desktop-hosted servers are reissued by the desktop on reconnect (new port and token); only
       // servers the agent already uses can be replaced.
       const fresh=new Map((Array.isArray(a.endpoints)?a.endpoints:[]).filter((m:any)=>m&&DESKTOP_MCP_IDS.includes(m.id)).map((m:any)=>[m.id,m]));

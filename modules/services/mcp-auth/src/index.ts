@@ -12,7 +12,9 @@ import { parseHttpUrl } from "@hato/sdk/mcp-servers";
 const CALLBACK_PATH = "/mcp/oauth/callback";
 const STORE = "mcp-auth.tokens.v1";
 const SIGN_IN_TIMEOUT = 5 * 60_000;
-const REFRESH_EARLY = 120_000;
+// Refresh a quarter of the token lifetime before expiry, between 30 seconds and 10 minutes early.
+const REFRESH_EARLY_MIN = 30_000, REFRESH_EARLY_MAX = 10 * 60_000;
+const RETRY_MIN = 60_000, RETRY_MAX = 30 * 60_000;
 
 interface TokenRecord {
   resource: string; issuer: string; tokenEndpoint: string; revocationEndpoint?: string;
@@ -26,6 +28,8 @@ let tokens: Record<string, TokenRecord> = {};
 const flows: Record<string, Flow> = {};
 const cancels = new Map<string, (reason: string) => void>();
 const refreshing = new Map<string, Promise<TokenRecord>>();
+const retries = new Map<string, { at: number; delay: number }>();
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 const publishFlows = (ctx: ModuleContext) => ctx.state.set("mcp-auth.flows", { ...flows });
 const changed = (ctx: ModuleContext, serverId: string) => ctx.events.emit("mcp-auth.changed", { serverId });
@@ -211,7 +215,9 @@ async function signIn(ctx: ModuleContext, a: any) {
     const base = { resource, issuer: d.issuer || "", tokenEndpoint: d.metadata.token_endpoint, revocationEndpoint: d.metadata.revocation_endpoint, ...client };
     const t = await tokenRequest(ctx, base, { grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier, resource });
     tokens = { ...tokens, [serverId]: applyToken(base, t) };
+    retries.delete(serverId);
     await save(ctx);
+    scheduleRefresh(ctx);
     flows[serverId] = { status: "done", issuer: d.issuer || undefined, startedAt: Date.now() };
     changed(ctx, serverId);
   } catch (e) {
@@ -223,27 +229,75 @@ async function signIn(ctx: ModuleContext, a: any) {
   }
 }
 
+const refreshLead = (rec: TokenRecord) => rec.expiresAt === null ? 0
+  : Math.min(REFRESH_EARLY_MAX, Math.max(REFRESH_EARLY_MIN, (rec.expiresAt - rec.obtainedAt) / 4));
+const refreshDue = (rec: TokenRecord) => rec.expiresAt !== null && rec.expiresAt - Date.now() <= refreshLead(rec);
+
+/** One refresh per server at a time; a sign-in or sign-out that lands meanwhile wins. */
+function refresh(ctx: ModuleContext, serverId: string): Promise<TokenRecord> {
+  let p = refreshing.get(serverId);
+  if (p) return p;
+  const rec = tokens[serverId];
+  p = (async () => {
+    let t: any;
+    try { t = await tokenRequest(ctx, rec, { grant_type: "refresh_token", refresh_token: rec.refreshToken, resource: rec.resource }); }
+    catch (e: any) {
+      if (e?.oauth === "invalid_grant" && tokens[serverId] === rec) {
+        const { [serverId]: _gone, ...rest } = tokens; tokens = rest;
+        await save(ctx); changed(ctx, serverId); scheduleRefresh(ctx);
+        throw new Error("Session expired — sign in again");
+      }
+      throw e;
+    }
+    if (tokens[serverId] !== rec) { if (!tokens[serverId]) throw new Error("Sign-in required"); return tokens[serverId]; }
+    tokens = { ...tokens, [serverId]: applyToken(rec, t) };
+    retries.delete(serverId);
+    await save(ctx); changed(ctx, serverId); scheduleRefresh(ctx);
+    return tokens[serverId];
+  })().finally(() => refreshing.delete(serverId));
+  refreshing.set(serverId, p);
+  return p;
+}
+
 async function fresh(ctx: ModuleContext, serverId: string, url: string): Promise<TokenRecord> {
   const rec = tokens[serverId];
   if (!rec || rec.resource !== canonicalResource(url)) throw new Error("Sign-in required");
-  if (rec.expiresAt === null || rec.expiresAt - Date.now() > REFRESH_EARLY) return rec;
-  if (!rec.refreshToken) throw new Error("Session expired — sign in again");
-  let p = refreshing.get(serverId);
-  if (!p) {
-    p = (async () => {
-      try {
-        const t = await tokenRequest(ctx, rec, { grant_type: "refresh_token", refresh_token: rec.refreshToken, resource: rec.resource });
-        tokens = { ...tokens, [serverId]: applyToken(rec, t) };
-      } catch (e: any) {
-        if (e?.oauth === "invalid_grant") { const { [serverId]: _gone, ...rest } = tokens; tokens = rest; await save(ctx); changed(ctx, serverId); throw new Error("Session expired — sign in again"); }
-        throw e;
-      }
-      await save(ctx); changed(ctx, serverId);
-      return tokens[serverId];
-    })().finally(() => refreshing.delete(serverId));
-    refreshing.set(serverId, p);
+  const usable = () => rec.expiresAt === null || rec.expiresAt - Date.now() > 5_000;
+  if (!refreshDue(rec)) return rec;
+  if (!rec.refreshToken) { if (usable()) return rec; throw new Error("Session expired — sign in again"); }
+  try { return await refresh(ctx, serverId); }
+  catch (e) {
+    // A transient failure (network, server error) must not discard a token that still works.
+    if (tokens[serverId] === rec && usable()) { ctx.log.warn("token refresh failed; using the current token", serverId, errMsg(e)); return rec; }
+    throw e;
   }
-  return p;
+}
+
+/** Refresh tokens in the background before they expire, so sessions start with a valid token
+ *  and refresh tokens are exercised even while a server is unused. */
+function scheduleRefresh(ctx: ModuleContext) {
+  if (refreshTimer) clearTimeout(refreshTimer);
+  refreshTimer = null;
+  let next = Infinity;
+  for (const [id, rec] of Object.entries(tokens)) {
+    if (!rec.refreshToken || rec.expiresAt === null) continue;
+    next = Math.min(next, Math.max(rec.expiresAt - refreshLead(rec), retries.get(id)?.at ?? 0));
+  }
+  if (next === Infinity) return;
+  refreshTimer = setTimeout(() => { refreshTimer = null; void refreshDueTokens(ctx); }, Math.min(Math.max(next - Date.now(), 1_000), 60 * 60_000));
+}
+async function refreshDueTokens(ctx: ModuleContext) {
+  for (const [id, rec] of Object.entries(tokens)) {
+    if (!rec.refreshToken || !refreshDue(rec) || (retries.get(id)?.at ?? 0) > Date.now()) continue;
+    try { await refresh(ctx, id); }
+    catch (e) {
+      if (!tokens[id]) { retries.delete(id); continue; }
+      const delay = Math.min(RETRY_MAX, (retries.get(id)?.delay ?? RETRY_MIN / 2) * 2);
+      retries.set(id, { at: Date.now() + delay, delay });
+      ctx.log.warn("background token refresh failed", id, errMsg(e));
+    }
+  }
+  scheduleRefresh(ctx);
 }
 
 function statusOf(serverId: string, url?: string) {
@@ -258,8 +312,11 @@ function statusOf(serverId: string, url?: string) {
 const mod: AppModule = {
   id: "mcp-auth",
   moduleApiVersion: 1,
-  async activate(ctx) { await load(ctx); publishFlows(ctx); },
-  async deactivate() { for (const cancel of cancels.values()) cancel("Hato reloaded the sign-in service"); },
+  async activate(ctx) { await load(ctx); publishFlows(ctx); scheduleRefresh(ctx); },
+  async deactivate() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = null;
+    for (const cancel of cancels.values()) cancel("Hato reloaded the sign-in service"); },
   methods: {
     /** Probe a remote server: reachability, whether OAuth is needed, issuer and suggested scopes. */
     async probe(ctx, a) {
@@ -323,8 +380,8 @@ const mod: AppModule = {
         await tokenRequest(ctx, { ...rec, tokenEndpoint: rec.revocationEndpoint }, { token: rec.refreshToken || rec.accessToken, token_type_hint: rec.refreshToken ? "refresh_token" : "access_token" })
           .catch(() => {}); // Revocation is best-effort; the local copy is removed regardless.
       }
-      const { [id]: _gone, ...rest } = tokens; tokens = rest; delete flows[id];
-      await save(ctx); publishFlows(ctx); changed(ctx, id);
+      const { [id]: _gone, ...rest } = tokens; tokens = rest; delete flows[id]; retries.delete(id);
+      await save(ctx); publishFlows(ctx); changed(ctx, id); scheduleRefresh(ctx);
       return null;
     },
     /** `Authorization` header value for starting an agent session (refreshes when close to expiry). */

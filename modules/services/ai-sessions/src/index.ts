@@ -48,6 +48,8 @@ function projectInOrder(id: string, task: () => Promise<void>) {
 }
 
 const convs = new Map<string, Conv>();
+/** OAuth `Authorization` values each conversation's agent was started with, by MCP server. */
+const issuedAuth = new Map<string, { serverId: string; url: string; authorization: string }[]>();
 const loading = new Map<string, Promise<Conv>>();
 const deleting = new Set<string>();
 const historyLoads = new Map<string, Promise<any>>();
@@ -387,12 +389,13 @@ async function connectConversation(ctx: ModuleContext, id: string) {
   try {
     const selected = new Set<string>(c.row.mcpSelection || []);
     const servers = (await configuredMcps(ctx)).filter(m => selected.has(m.id));
-    const mcpServers: any[] = [];
+    const mcpServers: any[] = [], issued: { serverId: string; url: string; authorization: string }[] = [];
     for (const server of servers) {
       let authorization: string | undefined;
       if (transportOf(server) !== "stdio" && server.auth?.type === "oauth") {
         try { authorization = await ctx.modules.call("mcp-auth", "authorization", { serverId: server.id, url: server.url }, { timeoutMs: 60000 }); }
         catch (e) { throw new Error(`MCP server “${server.name}” needs sign-in: open Manage MCP servers and choose Sign in (${errMsg(e)})`); }
+        issued.push({ serverId: server.id, url: server.url!, authorization: authorization! });
       }
       mcpServers.push(acpServer(server, authorization));
     }
@@ -402,6 +405,7 @@ async function connectConversation(ctx: ModuleContext, id: string) {
       systemPrompt: selected.has("internal") ? "" : PROGRESS_MARKER_INSTRUCTION,
     }, { timeoutMs: 600000 });
     c.live = st;
+    if (issued.length) issuedAuth.set(id, issued); else issuedAuth.delete(id);
     const lostSession = c.row.providerSessionId && st.sessionId !== c.row.providerSessionId;
     await update(ctx, id, { status: "online", providerSessionId: st.sessionId, ...(lostSession ? { config: { ...c.row.config, __hatoHandoff: true } } : {}) });
     // Re-apply remembered selections (model/mode/reasoning) when the agent advertises them.
@@ -419,6 +423,16 @@ async function connectConversation(ctx: ModuleContext, id: string) {
     flushSoon();
     throw e;
   } finally { notify(); }
+}
+
+/** True when an OAuth token handed to the running agent has since been refreshed (or is due). The
+ *  agent keeps the header it was started with, so it must reconnect to use the new token. */
+async function mcpAuthChanged(ctx: ModuleContext, id: string): Promise<boolean> {
+  for (const { serverId, url, authorization } of issuedAuth.get(id) || []) {
+    try { if (await ctx.modules.call("mcp-auth", "authorization", { serverId, url }, { timeoutMs: 60000 }) !== authorization) return true; }
+    catch { return true; } // Reconnecting reports the sign-in the server now needs.
+  }
+  return false;
 }
 
 async function reconnectAfterAuth(ctx: ModuleContext, id: string) {
@@ -750,6 +764,10 @@ const mod: AppModule = {
       }
       c.submitting = true;
       try {
+        if (c.live && ["ready", "busy"].includes(c.live.status) && !c.live.sessionClosed && c.live.sessionId && await mcpAuthChanged(ctx, c.row.id)) {
+          await ctx.modules.call("acp", "stop", { conversationId: c.row.id });
+          c.live = null;
+        }
         if (images.length) {
           if (!c.live || (!["ready", "busy"].includes(c.live.status) || c.live.sessionClosed || !c.live.sessionId)) await connect(ctx, c.row.id);
           if (!c.live?.agentCapabilities?.promptCapabilities?.image) throw new Error("This agent does not support image prompts.");

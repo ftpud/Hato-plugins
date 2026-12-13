@@ -579,7 +579,10 @@ const mod:AppModule={id:"persistent-agents",moduleApiVersion:1,
       return ctx.host.daemon.request(t,"modules.call",{target:"workflow-runner",method:"promptSession",
         args:{...session.workflow,workspaceId:a.workspaceId,id:a.id,text:a.text,images},timeoutMs:180000});
     }
-    const result = await invoke(ctx,a.workspaceId,"send",{id:a.id,text:a.text,steer:!!a.steer,...(images.length?{images}:{})});
+    // Current OAuth headers: the runtime swaps them in and restarts an idle agent whose token was refreshed.
+    const used=new Set((session.mcps||[]).map((m:any)=>m.id));
+    const authorization=used.size?await oauthHeaders(ctx,(await mcps(ctx)).filter(m=>used.has(m.id))).catch(()=>undefined):undefined;
+    const result = await invoke(ctx,a.workspaceId,"send",{id:a.id,text:a.text,steer:!!a.steer,...(images.length?{images}:{}),...(authorization&&Object.keys(authorization).length?{authorization}:{})});
     const page = await invoke(ctx,a.workspaceId,"view",{id:a.id,limit:20});
     const message = [...(page.messages || [])].reverse().find((m: any) => m.role === "user");
     if (message) ctx.events.emit("persistent-agents.capturePrompt", { workspaceId: a.workspaceId, sessionId: a.id, source: "agent", prompt: a.text, key: message.key });
